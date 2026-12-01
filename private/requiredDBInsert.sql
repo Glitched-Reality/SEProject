@@ -42,6 +42,6 @@ insert into enum_audit_reasons (enum_id, name) values
 -- table insertions
 insert into users (user_id, is_superuser, password, first_name, last_name, email) values
     (0, 0, '', 'undefined user first name', 'undefined user last name', 'undefined user email'); --,
-    --(1, 1, 'h3r3Lay5FuNkYM0Nk3yH35d3Ad', 'Dr.', 'Breen', 'administrator@combine.gov');
+    --(1, 1, '$2y$12$sQLAu7OPID7O6d6kzzvHRObq.Q.LI.R9PjUMADfL2vrS4cPJpsjyi', 'Dr.', 'Breen', 'administrator@combine.gov'); -- password is adminpassword
 
 commit;
