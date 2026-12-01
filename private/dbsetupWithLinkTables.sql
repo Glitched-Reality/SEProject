@@ -45,9 +45,9 @@
 --     -- copy the below
 --
 --     -- creation and modification data
---     created_by_id int not null,
+--     created_by_id int not null default 0,
 --     created_on datetime not null,
---     modified_by_id int not null,
+--     modified_by_id int not null default 0,
 --     modified_on datetime not null,
 --     constraint created_by_id_fk
 --         foreign key (created_by_id)
@@ -119,9 +119,9 @@ create table users (
     constraint users_email_uk unique (email),
     -- may add checks for last_login being less than created
     -- may need to add triggers to prevent data from being deleted,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint users_created_by_id_fk
         foreign key (created_by_id)
@@ -132,19 +132,6 @@ create table users (
     constraint users_modified_after_creation_ck check
         (created_on <= modified_on)
 );
--- -- outside of table creation because they cause errors otherwise
--- alter table users add column created_by_id int not null;
--- alter table users add column created_on datetime not null;
--- alter table users add column modified_by_id int not null;
--- alter table users add column modified_on datetime not null;
--- alter table users add constraint users_created_by_id_fk
---         foreign key (created_by_id)
---         references users (user_id);
--- alter table users add constraint users_modified_by_id_fk
---         foreign key (modified_by_id)
---         references users (user_id);
--- alter table users add constraint users_modified_after_creation_ck check
---         (created_on <= modified_on);
 
 create table projects (
     project_id int,
@@ -153,9 +140,9 @@ create table projects (
     deadline datetime not null,
     constraint projects_project_id_pk primary key (project_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint projects_created_by_id_fk
         foreign key (created_by_id)
@@ -182,9 +169,9 @@ create table tasks (
         foreign key (parent_id, project_id)
         references tasks (task_id, project_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint tasks_reated_by_id_fk
         foreign key (created_by_id)
@@ -211,9 +198,9 @@ create table task_comments (
         foreign key (reply_of_id, task_id, project_id)
         references task_comments (comment_id, task_id, project_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint task_comments_created_by_id_fk
         foreign key (created_by_id)
@@ -240,9 +227,9 @@ create table roles (
         references enum_scopes (enum_id),
     -- may need a trigger to make scope to default to the enum_id of some specific name you have
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint roles_created_by_id_fk
         foreign key (created_by_id)
@@ -269,9 +256,9 @@ create table statuses (
         references enum_scopes (enum_id),
     -- may need a trigger to set scope to some enum_id based on a string
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint statuses_created_by_id_fk
         foreign key (created_by_id)
@@ -293,9 +280,9 @@ create table teams (
         foreign key (manager_id)
         references users (user_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint teams_created_by_id_fk
         foreign key (created_by_id)
@@ -324,9 +311,9 @@ create table role_permissions (
         foreign key (flag)
         references enum_permission_flags (enum_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint role_permissions_created_by_id_fk
         foreign key (created_by_id)
@@ -366,9 +353,9 @@ create table link_users_roles (
         foreign key (role_id)
         references roles (role_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint link_users_roles_created_by_id_fk
         foreign key (created_by_id)
@@ -391,9 +378,9 @@ create table link_users_statuses (
         foreign key (status_id)
         references statuses (status_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint link_users_statuses_created_by_id_fk
         foreign key (created_by_id)
@@ -416,9 +403,9 @@ create table link_teams_roles (
         foreign key (role_id)
         references roles (role_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint link_teams_roles_created_by_id_fk
         foreign key (created_by_id)
@@ -441,9 +428,9 @@ create table link_teams_users (
         foreign key (user_id)
         references users (user_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint link_teams_users_created_by_id_fk
         foreign key (created_by_id)
@@ -479,9 +466,9 @@ create table link_tasks_users_roles_teams (
         foreign key (team_id)
         references teams (team_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint link_tasks_users_roles_teams_created_by_id_fk
         foreign key (created_by_id)
@@ -504,9 +491,9 @@ create table link_tasks_statuses (
         foreign key (status_id)
         references statuses (status_id),
     -- creation and modification data,
-    created_by_id int not null,
+    created_by_id int not null default 0,
     created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
+    modified_by_id int not null default 0,
     modified_on datetime not null default current_timestamp,
     constraint link_tasks_statuses_created_by_id_fk
         foreign key (created_by_id)
