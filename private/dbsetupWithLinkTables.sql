@@ -495,19 +495,20 @@ create table link_tasks_users_roles_teams (
 
 create table link_tasks_statuses (
     task_id int,
+    project_id int,
     status_id int,
-    constraint link_tasks_statuses_task_id_pk primary key (task_id, status_id),
-    constraint link_tasks_statuses_task_id_fk
-        foreign key (task_id)
-        references tasks (task_id),
-    constraint link_tasks_statuses_status_id_fk
-        foreign key (status_id)
-        references statuses (status_id),
     -- creation and modification data,
     created_by_id int not null,
     created_on datetime not null default  current_timestamp,
     modified_by_id int not null,
     modified_on datetime not null default current_timestamp,
+    constraint link_tasks_statuses_task_id_pk primary key (task_id, project_id, status_id),
+    constraint link_tasks_statuses_task_id_fk
+        foreign key (task_id, project_id)
+        references tasks (task_id, project_id),
+    constraint link_tasks_statuses_status_id_fk
+        foreign key (status_id)
+        references statuses (status_id),
     constraint link_tasks_statuses_created_by_id_fk
         foreign key (created_by_id)
         references users (user_id),
