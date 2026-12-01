@@ -135,6 +135,20 @@ test('CLIENT ONLY (mocked API): unavailable/non-JSON API explains backend requir
     assert.match(client.app.innerHTML, /Server project/);
 });
 
+test('CLIENT ONLY (mocked API): HTTP 500 points to server logs, not the Node preview', async () => {
+    const client = harness();
+    await client.flush();
+    for (const reply of [response({ message: 'Server Error' }, 500), {
+        ok: false, status: 500, json: async () => { throw new Error('HTML'); }
+    }]) {
+        client.replies.push(reply);
+        await client.click('retry');
+        assert.match(client.app.innerHTML, /HTTP 500/);
+        assert.match(client.app.innerHTML, /storage\/logs\/laravel\.log/);
+        assert.doesNotMatch(client.app.innerHTML, /Node preview|backend is required/);
+    }
+});
+
 test('CLIENT ONLY (mocked API): login posts credentials and rotates CSRF before loading the authenticated workspace', async () => {
     const client = harness(workspace({ user: null }));
     await client.flush();

@@ -34,10 +34,16 @@ async function api(path, { method = 'GET', body } = {}) {
     let data;
     try { data = await response.json(); }
     catch {
+        if (response.status >= 500) {
+            throw new ApiError(`The server could not load the workspace (HTTP ${response.status}). Check the latest exception in storage/logs/laravel.log on the server.`, response.status);
+        }
         throw new ApiError('The API did not return JSON. A running PHP/Laravel backend is required; the Node preview server is not a real database.', response.status);
     }
     if (typeof data?.csrfToken === 'string') csrfToken = data.csrfToken;
     if (!response.ok) {
+        if (response.status >= 500) {
+            throw new ApiError(`The server could not load the workspace (HTTP ${response.status}). Check the latest exception in storage/logs/laravel.log on the server.`, response.status);
+        }
         const messages = Object.values(data?.errors || {}).flat().filter((message) => typeof message === 'string');
         throw new ApiError(messages.join(' ') || data?.message || `Request failed (${response.status}).`, response.status);
     }
@@ -171,7 +177,7 @@ function loginPage() {
 function render() {
     if (editor.open) editor.close();
     if (loading || loadError) {
-        app.innerHTML = `<main id="main" class="login-page" tabindex="-1"><div class="login-form"><h1>${loading ? 'Loading workspace' : 'Workspace unavailable'}</h1>${loading ? '<p role="status">Connecting to the server...</p>' : `<p role="alert" tabindex="-1" id="workspace-alert">${escapeHtml(loadError)}</p><p>A running PHP/Laravel backend is required. The Node preview server is not a real database.</p><button type="button" class="button primary" data-action="retry">Retry</button>`}</div></main>`;
+        app.innerHTML = `<main id="main" class="login-page" tabindex="-1"><div class="login-form"><h1>${loading ? 'Loading workspace' : 'Workspace unavailable'}</h1>${loading ? '<p role="status">Connecting to the server...</p>' : `<p role="alert" tabindex="-1" id="workspace-alert">${escapeHtml(loadError)}</p><button type="button" class="button primary" data-action="retry">Retry</button>`}</div></main>`;
         document.title = 'Workspace | Multi Project Manager';
         if (loadError) document.querySelector('#workspace-alert')?.focus();
         return;
