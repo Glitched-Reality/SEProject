@@ -522,7 +522,7 @@ create table link_audit_log_all (
     audit_link_num int,
     time_logged datetime,
     creator_user_id int,
-    reference_type int,
+    reference_type int not null default 0, -- assumes 0 references 'undefined'
     -- links
     user_id int,
     project_id int,
