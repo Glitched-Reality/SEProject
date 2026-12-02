@@ -3,33 +3,34 @@
 ## Prerequisites
 
 PHP 8.2+ with Laravel's required extensions, PDO MySQL for deployment, Composer,
-and an existing MySQL database containing the provided core schema are required.
+and an existing MySQL/MariaDB database containing the native schema are required.
 The standalone integration script additionally needs PDO SQLite and mbstring.
 Do not run the SQLite fixture against a real database; the script forces an
 isolated in-memory connection and does not load an environment file.
 
-Import private/dbsetupWithLinkTables.sql using your database administration tool
-before migrating. For a new, empty database, this MySQL client command runs from
-the app directory (replace YOUR_DB_USER and YOUR_DATABASE; enter the password
-directly at the client prompt):
+Use the owner's already imported native database. Do not re-import SQL into a
+populated database. The application never imports, repairs, creates or alters
+tables via HTTP. All participating tables must use InnoDB for atomic writes.
 
-```powershell
-mysql --host=127.0.0.1 --port=3306 --user=YOUR_DB_USER --password YOUR_DATABASE --execute="source ../private/dbsetupWithLinkTables.sql"
-```
+This backend targets the pasted native schema, specifically:
 
-Do not re-import into an already populated database. The application never
-imports or repairs that schema via HTTP.
-The migration fails with an import instruction if users, projects, or tasks is
-missing. Back up the database before any migration. Core tables must use InnoDB
-for transactional writes and row locks.
+- tasks has primary key (task_id, project_id).
+- link_tasks_statuses has task_id, status_id and the four created/modified
+	fields, with NO project_id. The checked-in SQL may differ; it is not the
+	authoritative deployment definition for this backend.
+- link_tasks_users_roles_teams has primary key (task_link_num, task_id,
+	project_id), nullable user_id/role_id/team_id and created/modified fields.
+- audit_log has primary key (time_logged, user_id), second-resolution datetime
+	time_logged, and audit_reason referencing enum_audit_reasons.
+- link_audit_log_all already exists with primary key (audit_link_num,
+	time_logged, creator_user_id), a composite foreign key to audit_log
+	(time_logged, user_id), reference_type (default 0), and nullable user_id,
+	project_id, task_id, comment_id, status_id, team_id, role_id, permission_num.
 
-The supplied link_tasks_statuses definition now includes project_id in its primary
-and foreign keys to match tasks(task_id, project_id). This corrects fresh imports;
-the migration does not alter existing link tables. Do not ignore import errors or
-disable foreign-key checks. The backend requires intact core tables and their
-constraints. Do not run private/requiredDBInsert.sql for a fresh workspace: its
-legacy default-admin insert omits required audit fields and uses a plaintext
-placeholder password. The backend does not depend on these enum seeds.
+The backend never changes enum_scopes or assumes its numeric IDs. Known seeds
+remain 0 undefined, 1 global, 2 project, 3 task, 4 team, 5 user, 6 comment.
+No sample statuses or accounts are seeded. Plaintext placeholder passwords
+cannot authenticate; an administrator must repair them out of band.
 
 ## Bootstrap
 
@@ -64,14 +65,17 @@ by the PHP process. Then run:
 
 ```powershell
 php artisan config:clear
-php artisan migrate --force
 php artisan route:list --path=api
 php artisan serve --host=127.0.0.1 --port=8000
 ```
 
 Do not run migrate:fresh, db:wipe, or reset commands on an imported database.
-Rollback removes only the four supplemental workspace tables and their data,
-not users, projects, tasks, or any of the original link tables.
+The historical 2026_12_01_000001_add_workspace_backend migration is a tombstone:
+both up and down are empty. No migration is required for this backend change.
+Already existing supplemental tables and their data are left untouched and are
+never queried. Running Laravel's migration command on a database without its
+own migration history can create framework metadata; do not do that when no
+new tables are permitted.
 
 ## HTTP contract
 
@@ -92,22 +96,61 @@ block setup but cannot log in. An authorized administrator must restore such
 an existing account's valid bcrypt/Argon password hash through an out-of-band
 administrative process; do not delete accounts to bypass installation checks.
 
-POST /api/setup takes workspace, name, email, password and
-password_confirmation. Passwords require 12+ characters and at most 72 bytes
+POST /api/setup takes name, email, password and password_confirmation only.
+Unknown setup fields, including a legacy workspace field, are ignored and never
+persisted. The workspace display name always comes from APP_NAME, before and
+after setup. Passwords require 12+ characters and at most 72 bytes
 (bcrypt's limit); first and last names each fit the native 100-character fields.
 POST /api/login takes email and password. POST /api/logout requires a current
 superuser session. This release intentionally supports superusers only.
 
 POST /api/projects takes name, description, deadline and returns {id} with 201.
 POST /api/projects/{project}/tasks takes name, description, deadline,
-assigneeId (null or an existing numeric user ID), priority and status, returning
+assigneeIds (an array of distinct existing numeric user IDs, [] for none) and
+statusId (an existing applicable numeric status ID or null), returning
 {id: "projectId:taskId"} with 201. PUT /api/projects/{project}/tasks/{task} takes
-the same task fields, returning {ok:true}. PATCH the same URL with /status and
-{status} to change only status. Task URL parameters use the raw native task ID,
-not the composite response ID. Both keys scope every task lookup and mutation.
+the same task fields, returning {ok:true}. Both assigneeIds and statusId must
+be present. PATCH the same URL with /status and {statusId} to change only
+status. Task URL parameters use the raw native task ID, not the composite
+response ID. Both keys scope every task lookup and content/assignment mutation.
 Descriptions and names are limited to 255 characters; deadlines are required
-and strictly Y-m-d. Priorities are Low, Medium, High; statuses are Not Started,
-In Progress, Completed. No password fields are serialized.
+and strictly Y-m-d. Legacy priority, status and assigneeId task-write fields
+are prohibited, not translated into invented metadata. No password fields are
+serialized. A status is applicable when its project_id is null or matches the
+task project. Scope names are descriptive metadata, not an additional filter.
+
+GET /api/workspace returns installed, csrfToken, workspace, user, projects,
+tasks, users, activity and statuses. Anonymous responses have null user and
+empty arrays, including statuses. Authenticated status options have
+{id, name, projectId, scope}; projectId is null or a string and scope is the
+native enum name (null if unresolved). Clients filter options by projectId.
+IDs are serialized as strings; numeric IDs or numeric strings are accepted on
+writes. Task fields are:
+
+```json
+{
+	"id": "81:8",
+	"projectId": "81",
+	"name": "Review",
+	"description": "",
+	"deadline": "2026-12-21",
+	"status": "Queued",
+	"statusId": "10",
+	"statusAmbiguous": false,
+	"assigneeIds": ["20", "21"],
+	"assignee": "Existing Member, Test Admin",
+	"linkedAssignments": []
+}
+```
+
+There is no priority, assigneeId or backend completion flag. Unassigned status
+is statusId:null, status:"", statusAmbiguous:false. No status is invented when
+the status table is empty. For completion displays the client may use only an
+exact case-insensitive name match to "Completed", not a hardcoded status ID.
+linkedAssignments contains preserved role/team or mixed links as
+{id, userId, roleId, role, teamId, team}, with nullable IDs/names. assigneeIds
+contains only standalone direct-user links; assignee displays all explicitly
+linked users, including mixed links. It does not expand team/role membership.
 
 ## Persistence choices
 
@@ -118,40 +161,64 @@ own allocated ID in its insert. Authentication rotates session IDs and CSRF;
 logout invalidates the session. Authorization queries current database state
 on every protected request.
 
-workspace_settings contains singleton id=1 and a nullable workspace name. Its
-row is locked first in every write transaction, including setup, which rechecks
-superusers under that lock. An update acquires SQLite's write lock as well as
-MySQL's row lock. ID sequences are locked under that same serialization point,
-seeded/reconciled against each native table's maximum ID, and rolled back with
-failed writes. Existing IDs and native core definitions are not changed.
-All backend instances must share the same database. Concurrent external writers
-must also follow this allocation lock; unrelated SQL imports/writers cannot be
-made collision-free by an application-only allocator and should run offline.
+Every write, including setup/login/logout, uses WorkspaceStore::transaction.
+On MySQL/MariaDB it acquires GET_LOCK with a database-qualified hashed name
+(63 characters, timeout 10 seconds) on the same connection used for the
+transaction and releases it in finally after commit/rollback. Nested wrappers
+or preexisting transactions are rejected so a lock cannot release before the
+outer commit. Lock contention
+returns 409. No lock/settings/sequence table is needed. Native IDs and enum/link
+numbers allocate max+1 only inside that locked transaction; integer exhaustion
+returns 409. IDs from failed transactions can be reused. SQLite writes are
+accepted only with the explicit in-process integration-fixture binding and are
+not a production locking substitute. Setup rechecks superusers under the lock.
+All backend instances must share the same database and advisory-lock naming.
+Concurrent external writers must also follow this lock; otherwise run them
+offline. The lock does not serialize arbitrary external SQL. Use a single
+primary database connection for the backend; do not route audit reads to a
+lagging replica. The allocator never reads or modifies existing sequence data.
 
-workspace_task_details references the complete (task_id, project_id) key and
-stores canonical status, priority, and nullable assignee_id. Native status
-links cannot disambiguate identical task IDs across projects, so they are not
-read, rewritten, or guessed. Imported tasks without supplemental metadata load
-as Not Started, Medium, unassigned. No migration backfills invented statuses.
-Native roles, teams, links and audit_log remain untouched. Project members in
-this release are the project's real creator and explicitly assigned task users;
-colors alternate deterministically (the native schema has no color column).
-workspace_activity stores persistent actor/project foreign keys, action,
-details, timestamp, and an auto-increment activity ID. Actor/project display
-names reflect their current native rows. Historical native audit_log entries
-are not synthesized into workspace activity.
+Native status links cannot distinguish repeated task IDs across projects.
+Repeated IDs, multiple status links or a foreign-project/unresolved linked
+status yield statusAmbiguous:true, statusId:null and status:"". PATCH status
+returns 409 for these tasks, including requests to clear status. PUT with
+statusId:null preserves ambiguous links while allowing content/assignee edits;
+PUT with non-null statusId returns 409. An administrator must resolve native
+ambiguity out of band. Valid unique tasks may set/clear their single status.
+Unchanged status/assignment links keep their creation metadata.
+
+assigneeIds replaces only standalone user links (non-null user_id and null
+role_id/team_id) for the exact task/project pair. Role/team/mixed links and
+unrecognized empty links are never deleted or rewritten. Multiple direct users
+are supported. Project member labels include the creator and direct task users;
+colors alternate deterministically because the native schema has no color.
+
+Activity reads native audit_log, including historical events with no links.
+One action writes one audit_log row plus a native link referencing its actual
+user or project/task. Enum reasons use stable labels such as workspace.setup,
+session.login, session.logout, project.created, task.created, task.updated,
+task.status. Reference types use users/projects/tasks. Enum rows are reused by
+name or appended above the existing maximum; existing enum IDs/names are never
+overwritten and arbitrary details/JSON are never stored as reasons.
+
+Production audit times come from CURRENT_TIMESTAMP on that same database
+connection. Configure the database session timezone to match the application's
+timezone (UTC by default). Only the SQLite fixture uses its frozen Carbon clock.
+The native audit primary key permits only one event per actor per second.
+Another event in that same second returns 409 with "Another action was recorded
+this second. Please retry." and rolls back ALL mutation/audit/enum/link writes.
+No future timestamps, sleeps, event merging or synthetic history are used.
+Clients must retain form values and allow retry after the second changes. This
+also applies to login/logout; a failed logout leaves its session authenticated.
+
+Activity entries contain id (time_logged|user_id), at (ISO timestamp), user,
+project, action, details and references. All links belonging to the composite
+event key are aggregated. Display names/details derive from current linked
+records, not immutable text snapshots. references contains type,
+referenceTypeId and the nullable native *_id/permission_num fields as strings.
+No historical task project is guessed when its reference lacks project_id.
 
 ## Integration checks
-
-Run the client tests from the repository root:
-
-```powershell
-node --test app/tests/workspace-client.test.mjs
-npx --yes --package=node@22 node --test app/tests/schema.test.mjs
-```
-
-The latter checks only the actual task-status link-table SQL against minimal
-SQLite fixture tables; it is not a full MySQL schema/import test.
 
 Run the Laravel suite from app:
 
@@ -161,11 +228,17 @@ php tests/backend-integration.php
 
 No PHPUnit package is needed. The script boots the real Laravel HTTP kernel,
 keeps CSRF enabled, uses encrypted session cookies, creates a minimal faithful
-SQLite fixture for the three core tables, and applies the actual migration.
+SQLite fixture for native core/enum/link/audit tables, and invokes the no-op
+migration in both directions. The fixture has no supplemental workspace tables
+and no project_id on status links. SQLite cannot enforce a foreign key to the
+non-unique task_id alone, so that one native status-link FK is not reproduced;
+status/assignment/audit composite foreign keys are otherwise exercised.
 It checks native persistence, ID allocation above imported values, setup
 lockout and hashing, malformed credentials, CSRF rotation, validation, task
-composite isolation, permission revocation, throttling, transactional audit
-failure rollback, preserved routes and non-destructive migration rollback.
+composite isolation, status applicability/ambiguity, multiple direct assignees,
+mixed-link preservation, enum-seed preservation, historical audit serialization,
+permission revocation, throttling, injected native audit-reference failure
+rollback, same-second conflict rollback, preserved routes and inert migration.
 It uses temporary session files, bypasses cached config/routes, does not load
 the deployment environment file, and never opens a deployment database.
 
@@ -174,9 +247,14 @@ deployment, use a disposable imported MySQL database and two independent cookie
 jars: fetch a CSRF token in each, submit valid setup concurrently, and verify
 exactly one 200, one 409, and one superuser. Repeat parallel project/task creates
 under authenticated sessions and confirm distinct native IDs and matching audit
-rows. Include preexisting duplicate task IDs in different projects. Preserve
-the settings singleton; deleting it breaks the serialization contract.
+rows. Different actors can write in the same second; the same actor may receive
+409 by design and should retry without losing form values. Include preexisting
+duplicate task IDs in different projects, multiple status links, mixed role/team
+assignments and historical audit rows with several/no references. Confirm
+GET_LOCK releases after success, validation failure and audit failure. Back up
+and compare existing supplemental tables before/after; none may change.
 
-PHP, Composer, MySQL and Docker were not available on PATH during implementation.
-The integration script and migration therefore require runtime verification
-in a PHP-enabled environment; editor/static checks are not runtime tests.
+PHP and Composer were unavailable on PATH and vendor dependencies were absent
+during implementation. PHP grammar checks with php-parser passed, but the
+integration script still requires runtime verification in a PHP-enabled
+environment. Grammar/static checks are not HTTP/database/concurrency tests.

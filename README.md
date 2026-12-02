@@ -19,7 +19,7 @@ A database and web server is ready but needs content still. - Andy
 ## Database-Backed Workspace
 
 The interface follows the HTML mockups and uses the original blue stylesheet.
-Setup, login, projects, tasks, assignments, priorities, and activity now use Laravel
+Setup, login, projects, tasks, assignments, statuses, and activity use Laravel
 JSON endpoints and the configured MySQL database. Sample projects and browser
 storage have been removed. This first backend release allows superusers only;
 project roles and team permission enforcement are not implemented yet.
@@ -28,13 +28,13 @@ project roles and team permission enforcement are not implemented yet.
 	on Windows (or `./app/install.sh install` on Linux).
 2. Set `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` in the
 	application's local `.env`. Never commit credentials.
-3. For an empty database only, import `private/dbsetupWithLinkTables.sql` with
-	your database administration tool. Do not re-import into an existing database.
-	Do not import `private/requiredDBInsert.sql`: its legacy default admin prevents
-	first-run setup and is not a valid login. This backend does not need that seed.
-4. Back up existing data, then run `php artisan config:clear` and
-	`php artisan migrate --force` from `app`. The migration adds four supplemental
-	workspace tables without replacing the core schema or inserting sample data.
+3. Use the existing native database, including `link_audit_log_all`, native
+	assignment links and native status links. Do not re-import into a populated
+	database. The legacy admin seed is not suitable for first-run setup because
+	it uses a plaintext password and omits required audit fields.
+4. Run `php artisan config:clear` from `app`. No workspace migration is required:
+	the historical migration now does nothing. No tables are created, dropped,
+	or altered by this update; any previous supplemental data is left untouched.
 5. Run `./app/install.ps1 start` (or `./app/install.sh start`) from the repository
 	root and open http://127.0.0.1:8000. Complete the wizard to create the first
 	superuser. If a superuser already exists, sign in with that account instead.
@@ -44,13 +44,26 @@ is locked once a superuser exists. Use HTTPS with secure cookies in production.
 Legacy plaintext passwords cannot authenticate; an existing administrator must
 restore a valid password hash out of band. Do not delete accounts to bypass setup.
 
-Native users, projects, and tasks are persisted directly. The supplemental task
-table holds status, priority, and assignee because the native schema cannot yet
-represent these unambiguously. Existing task-status and assignment links are not
-imported or guessed; tasks without supplemental metadata appear as Not Started,
-Medium, and unassigned. Workspace activity is durable but does not import the old
-audit log. The task-status foreign key in the supplied SQL was corrected for new
-imports; existing databases are not silently altered.
+Users, projects, and tasks are persisted directly. Statuses come from `statuses`
+and `link_tasks_statuses`; multiple direct users are assigned through
+`link_tasks_users_roles_teams`. Existing role/team/mixed links remain read-only
+and are preserved. Activity reads and writes `audit_log`, `link_audit_log_all`,
+and their enum tables, including existing history. New audit reason/reference
+labels are appended as needed without overwriting existing enum IDs.
+
+No `workspace_*` table is queried or written. Set the display name using
+`APP_NAME`; the schema has no workspace-name field. Priority controls have been
+removed because there is no priority field. Configure actual statuses in the
+database; the application does not seed a hardcoded status list. A status named
+`Completed` (case-insensitive exact match) counts as complete in dashboard totals.
+
+The native status link has no project key. Repeated task IDs or multiple status
+links are shown as ambiguous, and status mutations are blocked rather than
+changing another task's links. Other task edits can preserve those links.
+The audit key allows one action per actor per second: a second action returns
+409, rolls back, and leaves form values available to retry. New IDs allocate
+under a MySQL/MariaDB advisory lock, without a sequence table. External writers
+must use the same lock or run offline.
 
 See [backend setup and verification](app/tests/BACKEND.md) for deployment details,
 schema choices, existing-account recovery requirements, and integration checks.

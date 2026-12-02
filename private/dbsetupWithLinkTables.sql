@@ -495,17 +495,16 @@ create table link_tasks_users_roles_teams (
 
 create table link_tasks_statuses (
     task_id int,
-    project_id int,
     status_id int,
     -- creation and modification data,
-    created_by_id int not null,
-    created_on datetime not null default  current_timestamp,
-    modified_by_id int not null,
-    modified_on datetime not null default current_timestamp,
-    constraint link_tasks_statuses_task_id_pk primary key (task_id, project_id, status_id),
+    created_by_id int not null default 0,
+    created_on timestamp not null default current_timestamp,
+    modified_by_id int not null default 0,
+    modified_on timestamp not null default current_timestamp,
+    constraint link_tasks_statuses_task_id_pk primary key (task_id, status_id),
     constraint link_tasks_statuses_task_id_fk
-        foreign key (task_id, project_id)
-        references tasks (task_id, project_id),
+        foreign key (task_id)
+        references tasks (task_id),
     constraint link_tasks_statuses_status_id_fk
         foreign key (status_id)
         references statuses (status_id),
@@ -517,4 +516,53 @@ create table link_tasks_statuses (
         references users (user_id),
     constraint link_tasks_statuses_modified_after_creation_ck
         check (created_on <= modified_on)
+);
+
+create table link_audit_log_all (
+    audit_link_num int not null,
+    time_logged datetime not null,
+    creator_user_id int not null,
+    reference_type int not null default 0,
+    user_id int,
+    project_id int,
+    task_id int,
+    comment_id int,
+    status_id int,
+    team_id int,
+    role_id int,
+    permission_num int,
+    constraint link_audit_log_all_audit_link_num_pk primary key (audit_link_num, time_logged, creator_user_id),
+    constraint link_audit_log_all_time_logged_fk
+        foreign key (time_logged, creator_user_id)
+        references audit_log (time_logged, user_id),
+    constraint link_audit_log_all_creator_user_id_fk
+        foreign key (creator_user_id)
+        references users (user_id),
+    constraint link_audit_log_all_user_id_fk
+        foreign key (user_id)
+        references users (user_id),
+    constraint link_audit_log_all_project_id_fk
+        foreign key (project_id)
+        references projects (project_id),
+    constraint link_audit_log_all_task_id_fk
+        foreign key (task_id, project_id)
+        references tasks (task_id, project_id),
+    constraint link_audit_log_all_comment_id_fk
+        foreign key (comment_id, task_id, project_id)
+        references task_comments (comment_id, task_id, project_id),
+    constraint link_audit_log_all_status_id_fk
+        foreign key (status_id)
+        references statuses (status_id),
+    constraint link_audit_log_all_team_id_fk
+        foreign key (team_id)
+        references teams (team_id),
+    constraint link_audit_log_all_role_id_fk
+        foreign key (role_id)
+        references roles (role_id),
+    constraint link_audit_log_all_permission_num_fk
+        foreign key (permission_num, role_id)
+        references role_permissions (permission_num, role_id),
+    constraint link_audit_log_all_reference_type_fk
+        foreign key (reference_type)
+        references enum_audit_reference_types (enum_id)
 );

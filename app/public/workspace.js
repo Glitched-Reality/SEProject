@@ -8,9 +8,9 @@ let alertMessage = '';
 let busy = false;
 let needsRefresh = false;
 let search = '';
-let statusFilter = 'All statuses';
+let statusFilter = '';
 let setupStep = 1;
-let setupDraft = { workspace: 'Trine Workspace', name: '', email: '' };
+let setupDraft = { name: '', email: '' };
 
 class ApiError extends Error {
     constructor(message, status = 0) {
@@ -53,7 +53,7 @@ async function api(path, { method = 'GET', body } = {}) {
 async function loadWorkspace() {
     const workspace = await api('/api/workspace');
     if (typeof workspace?.installed !== 'boolean' || typeof workspace.csrfToken !== 'string' ||
-        !['projects', 'tasks', 'users', 'activity'].every((key) => Array.isArray(workspace[key]))) {
+        !['projects', 'tasks', 'users', 'activity', 'statuses'].every((key) => Array.isArray(workspace[key]))) {
         throw new ApiError('Invalid workspace API response. A running PHP/Laravel backend is required; the Node preview server is not a real database.');
     }
     state = workspace;
@@ -67,7 +67,7 @@ async function load(requireLogin = false) {
     render();
     try {
         await loadWorkspace();
-        if (requireLogin && state.installed) state = { ...state, user: null, projects: [], tasks: [], users: [], activity: [] };
+        if (requireLogin && state.installed) state = { ...state, user: null, projects: [], tasks: [], users: [], activity: [], statuses: [] };
     }
     catch (error) { state = null; loadError = error.message; }
     finally { loading = false; render(); }
@@ -101,10 +101,10 @@ async function handleFailure(error) {
         state = null;
         csrfToken = '';
         needsRefresh = false;
-        setupDraft = { workspace: 'Trine Workspace', name: '', email: '' };
+        setupDraft = { name: '', email: '' };
         setupStep = 1;
         search = '';
-        statusFilter = 'All statuses';
+        statusFilter = '';
         if (editor.open) editor.close();
         history.replaceState(null, '', '#/login');
         await load(true);
@@ -120,8 +120,15 @@ const today = () => new Date().toLocaleDateString('en-CA');
 const dateLabel = (date) => date ? new Date(`${date}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'No deadline';
 const initials = (name) => name.split(/\s+/).filter(Boolean).map((part) => part[0]).slice(0, 2).join('').toUpperCase();
 const tasksFor = (id) => state.tasks.filter((task) => task.projectId === id);
-const progress = (id) => { const tasks = tasksFor(id); return tasks.length ? Math.round(tasks.filter((task) => task.status === 'Completed').length / tasks.length * 100) : 0; };
-const badge = (value) => `<span class="badge ${value.toLowerCase().replaceAll(' ', '-')}">${escapeHtml(value)}</span>`;
+// The native schema has no completion flag; only the exact name Completed (case-insensitive) counts.
+const isCompleted = (task) => task.status.toLowerCase() === 'completed';
+const statusesFor = (projectId) => state.statuses.filter((status) => status.projectId === null || status.projectId === projectId);
+const statusOptions = (projectId, selectedId = null) => [{ id: '', name: 'No status' }, ...statusesFor(projectId)].map((status) => `<option value="${escapeHtml(status.id)}" ${(selectedId ?? '') === status.id ? 'selected' : ''}>${escapeHtml(status.name)}</option>`).join('');
+const progress = (id) => { const tasks = tasksFor(id); return tasks.length ? Math.round(tasks.filter(isCompleted).length / tasks.length * 100) : 0; };
+const statusClass = (value) => escapeHtml(value.toLowerCase().replace(/[^a-z0-9_-]+/g, '-'));
+const statusLabel = (task) => task.status || 'No status';
+const ambiguityWarning = (task, warningId) => task.statusAmbiguous ? `<small id="${escapeHtml(warningId)}" class="notice" role="note">Status cannot be changed because this task has duplicate IDs or multiple status links. Existing status links will be preserved.</small>` : '';
+const linkedAssignments = (task) => task?.linkedAssignments.length ? `<div><span class="muted">Linked assignments (read-only)</span><ul>${task.linkedAssignments.map((label) => `<li>${escapeHtml(label)}</li>`).join('')}</ul></div>` : '';
 const projectLink = (project) => `#/projects/${encodeURIComponent(project.id)}`;
 
 function pageHeader(eyebrow, title, subtitle, action = '') {
@@ -138,10 +145,10 @@ function projectTable(projects) {
 }
 
 function dashboard() {
-    const completed = state.tasks.filter((task) => task.status === 'Completed').length;
-    const overdue = state.tasks.filter((task) => task.status !== 'Completed' && task.deadline && task.deadline < today()).length;
-    const upcoming = state.tasks.filter((task) => task.status !== 'Completed' && task.deadline).sort((first, second) => first.deadline.localeCompare(second.deadline)).slice(0, 4);
-    return shell(`${pageHeader('WORKSPACE OVERVIEW', 'Dashboard', `Welcome back, ${state.user.name.split(' ')[0]}. Here is where things stand.`, '<button class="button primary" data-action="new-project">' + icon('plus-lg') + 'New project</button>')}<div class="stats">${[['Total projects', state.projects.length, 'collection', 'teal', 'Across your workspace'], ['Active tasks', state.tasks.length - completed, 'list-check', 'blue', 'Ready or in progress'], ['Completed tasks', completed, 'check2-circle', 'green', 'One step closer'], ['Overdue tasks', overdue, 'exclamation-circle', 'red', 'Need your attention']].map(([label, count, symbol, color, detail]) => `<div class="stat"><div class="stat-label">${label}<span class="stat-icon ${color}">${icon(symbol)}</span></div><strong>${count}</strong><small>${detail}</small></div>`).join('')}</div><section class="section"><div class="section-heading"><div><h2>Current projects <span class="inline-count">${state.projects.length}</span></h2><p>The big picture, all in one place.</p></div><a class="text-link" href="#/projects">All projects ${icon('arrow-right')}</a></div>${projectTable(state.projects)}</section><div class="dashboard-bottom"><section class="section"><div class="section-heading"><div><h2>Upcoming deadlines</h2><p>What is next on the calendar.</p></div>${icon('calendar3')}</div><div class="deadline-list">${upcoming.map((task) => { const project = state.projects.find((item) => item.id === task.projectId); return `<a class="deadline-item" href="${projectLink(project)}"><span class="date-tile ${task.deadline < today() ? 'late' : ''}"><small>${new Date(`${task.deadline}T12:00:00`).toLocaleDateString('en-US', { month: 'short' })}</small>${new Date(`${task.deadline}T12:00:00`).getDate()}</span><span class="deadline-name">${escapeHtml(task.name)}<small>${escapeHtml(project.name)}</small></span>${badge(task.priority)}</a>`; }).join('') || '<p class="empty">No upcoming deadlines.</p>'}</div></section><section class="section"><div class="section-heading"><div><h2>Recent activity</h2><p>The latest from your workspace.</p></div><a href="#/audit" class="text-link">View log ${icon('arrow-right')}</a></div><div class="activity-list">${state.activity.slice(0, 4).map((entry) => `<div class="activity-item"><span class="activity-symbol">${icon('clock-history')}</span><div><strong>${escapeHtml(entry.action)}</strong><p>${escapeHtml(entry.details)}</p><small>${escapeHtml(entry.user)} &middot; ${dateLabel(entry.at.slice(0, 10))}</small></div></div>`).join('')}</div></section></div>`, 'dashboard');
+    const completed = state.tasks.filter(isCompleted).length;
+    const overdue = state.tasks.filter((task) => !isCompleted(task) && task.deadline && task.deadline < today()).length;
+    const upcoming = state.tasks.filter((task) => !isCompleted(task) && task.deadline).sort((first, second) => first.deadline.localeCompare(second.deadline)).slice(0, 4);
+    return shell(`${pageHeader('WORKSPACE OVERVIEW', 'Dashboard', `Welcome back, ${state.user.name.split(' ')[0]}. Here is where things stand.`, '<button class="button primary" data-action="new-project">' + icon('plus-lg') + 'New project</button>')}<div class="stats">${[['Total projects', state.projects.length, 'collection', 'teal', 'Across your workspace'], ['Active tasks', state.tasks.length - completed, 'list-check', 'blue', 'Ready or in progress'], ['Completed tasks', completed, 'check2-circle', 'green', 'One step closer'], ['Overdue tasks', overdue, 'exclamation-circle', 'red', 'Need your attention']].map(([label, count, symbol, color, detail]) => `<div class="stat"><div class="stat-label">${label}<span class="stat-icon ${color}">${icon(symbol)}</span></div><strong>${count}</strong><small>${detail}</small></div>`).join('')}</div><section class="section"><div class="section-heading"><div><h2>Current projects <span class="inline-count">${state.projects.length}</span></h2><p>The big picture, all in one place.</p></div><a class="text-link" href="#/projects">All projects ${icon('arrow-right')}</a></div>${projectTable(state.projects)}</section><div class="dashboard-bottom"><section class="section"><div class="section-heading"><div><h2>Upcoming deadlines</h2><p>What is next on the calendar.</p></div>${icon('calendar3')}</div><div class="deadline-list">${upcoming.map((task) => { const project = state.projects.find((item) => item.id === task.projectId); return `<a class="deadline-item" href="${projectLink(project)}"><span class="date-tile ${task.deadline < today() ? 'late' : ''}"><small>${new Date(`${task.deadline}T12:00:00`).toLocaleDateString('en-US', { month: 'short' })}</small>${new Date(`${task.deadline}T12:00:00`).getDate()}</span><span class="deadline-name">${escapeHtml(task.name)}<small>${escapeHtml(project.name)}</small></span><span class="muted">${escapeHtml(statusLabel(task))}</span></a>`; }).join('') || '<p class="empty">No upcoming deadlines.</p>'}</div></section><section class="section"><div class="section-heading"><div><h2>Recent activity</h2><p>The latest from your workspace.</p></div><a href="#/audit" class="text-link">View log ${icon('arrow-right')}</a></div><div class="activity-list">${state.activity.slice(0, 4).map((entry) => `<div class="activity-item"><span class="activity-symbol">${icon('clock-history')}</span><div><strong>${escapeHtml(entry.action)}</strong><p>${escapeHtml(entry.details)}</p><small>${escapeHtml(entry.user)} &middot; ${dateLabel(entry.at.slice(0, 10))}</small></div></div>`).join('')}</div></section></div>`, 'dashboard');
 }
 
 function projectsPage() {
@@ -152,8 +159,14 @@ function projectsPage() {
 function projectPage(id) {
     const project = state.projects.find((item) => item.id === id);
     if (!project) return shell(`${pageHeader('PROJECTS', 'Project not found', 'This project is no longer available.')}<a class="button secondary" href="#/projects">Back to projects</a>`, 'projects');
-    const tasks = tasksFor(id).filter((task) => statusFilter === 'All statuses' || task.status === statusFilter);
-    return shell(`<a href="#/projects" class="back-link">${icon('arrow-left')} All projects</a>${pageHeader('PROJECT WORKSPACE', project.name, project.description, `<button class="button primary" data-action="new-task" data-project="${project.id}">${icon('plus-lg')}New task</button>`)}<div class="project-summary"><div><span class="muted">Deadline</span><strong>${icon('calendar3')} ${dateLabel(project.deadline)}</strong></div><div><span class="muted">Project progress</span><strong>${tasksFor(id).filter((task) => task.status === 'Completed').length} of ${tasksFor(id).length} tasks complete</strong><progress max="100" value="${progress(id)}" aria-label="Project progress"></progress></div><div><span class="muted">Team</span><strong>${escapeHtml(project.members.join(', ') || 'No members yet')}</strong></div></div><section class="section"><div class="section-heading"><div><h2>Tasks <span class="inline-count">${tasksFor(id).length}</span></h2><p>From the first idea to the final check.</p></div><label class="filter"><span class="sr-only">Filter task status</span><select id="status-filter">${['All statuses', 'Not Started', 'In Progress', 'Completed'].map((status) => `<option ${statusFilter === status ? 'selected' : ''}>${status}</option>`).join('')}</select></label></div><div class="table-scroll"><table class="task-table"><thead><tr><th>Task name</th><th>Assigned to</th><th>Priority</th><th>Deadline</th><th>Status</th><th><span class="sr-only">Edit</span></th></tr></thead><tbody>${tasks.map((task) => `<tr><td><button class="task-name" data-action="edit-task" data-id="${task.id}">${escapeHtml(task.name)}</button><small class="task-description">${escapeHtml(task.description)}</small></td><td>${escapeHtml(task.assignee || 'Unassigned')}</td><td>${badge(task.priority)}</td><td class="nowrap ${task.deadline && task.deadline < today() && task.status !== 'Completed' ? 'overdue-text' : ''}">${dateLabel(task.deadline)}</td><td><label><span class="sr-only">Status for ${escapeHtml(task.name)}</span><select class="status-select ${task.status.toLowerCase().replaceAll(' ', '-')}" data-task-status="${task.id}">${['Not Started', 'In Progress', 'Completed'].map((status) => `<option ${task.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></label></td><td><button class="icon-button" data-action="edit-task" data-id="${task.id}" title="Edit task" aria-label="Edit ${escapeHtml(task.name)}">${icon('pencil')}</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No tasks here yet.</td></tr>'}</tbody></table></div></section><section class="section"><div class="section-heading"><h2>Project calendar</h2>${icon('calendar3')}</div><div class="calendar-events">${tasksFor(id).filter((task) => task.deadline && task.status !== 'Completed').sort((first, second) => first.deadline.localeCompare(second.deadline)).map((task) => `<div><span class="project-dot ${project.color}"></span><time datetime="${task.deadline}">${dateLabel(task.deadline)}</time><span>${escapeHtml(task.name)}</span></div>`).join('') || '<p class="muted">No pending deadlines.</p>'}</div></section>`, 'projects');
+    const filters = [{ value: '', name: 'All statuses' }, { value: 'none', name: 'No status' }, ...[...new Set(statusesFor(id).map((status) => status.name))].map((name) => ({ value: `status:${name}`, name }))];
+    if (!filters.some((filter) => filter.value === statusFilter)) statusFilter = '';
+    const tasks = tasksFor(id).filter((task) => !statusFilter || (statusFilter === 'none' ? task.statusId === null && !task.statusAmbiguous : task.status === statusFilter.slice(7)));
+    const rows = tasks.map((task, index) => {
+        const warningId = `task-status-warning-${index}`;
+        return `<tr><td><button class="task-name" data-action="edit-task" data-id="${escapeHtml(task.id)}">${escapeHtml(task.name)}</button><small class="task-description">${escapeHtml(task.description)}</small></td><td>${escapeHtml(task.assignee || 'Unassigned')}${linkedAssignments(task)}</td><td class="nowrap ${task.deadline && task.deadline < today() && !isCompleted(task) ? 'overdue-text' : ''}">${dateLabel(task.deadline)}</td><td><label><span class="sr-only">Status for ${escapeHtml(task.name)}</span><select class="status-select ${statusClass(task.status)}" data-task-status="${escapeHtml(task.id)}" ${task.statusAmbiguous ? `disabled aria-describedby="${warningId}"` : ''}>${statusOptions(id, task.statusId)}</select></label>${task.statusAmbiguous ? `<span>${escapeHtml(statusLabel(task))}</span>` : ''}${ambiguityWarning(task, warningId)}</td><td><button class="icon-button" data-action="edit-task" data-id="${escapeHtml(task.id)}" title="Edit task" aria-label="Edit ${escapeHtml(task.name)}">${icon('pencil')}</button></td></tr>`;
+    }).join('');
+    return shell(`<a href="#/projects" class="back-link">${icon('arrow-left')} All projects</a>${pageHeader('PROJECT WORKSPACE', project.name, project.description, `<button class="button primary" data-action="new-task" data-project="${escapeHtml(project.id)}">${icon('plus-lg')}New task</button>`)}<div class="project-summary"><div><span class="muted">Deadline</span><strong>${icon('calendar3')} ${dateLabel(project.deadline)}</strong></div><div><span class="muted">Project progress</span><strong>${tasksFor(id).filter(isCompleted).length} of ${tasksFor(id).length} tasks complete</strong><progress max="100" value="${progress(id)}" aria-label="Project progress"></progress></div><div><span class="muted">Team</span><strong>${escapeHtml(project.members.join(', ') || 'No members yet')}</strong></div></div><section class="section"><div class="section-heading"><div><h2>Tasks <span class="inline-count">${tasksFor(id).length}</span></h2><p>From the first idea to the final check.</p></div><label class="filter"><span class="sr-only">Filter task status</span><select id="status-filter">${filters.map((filter) => `<option value="${escapeHtml(filter.value)}" ${statusFilter === filter.value ? 'selected' : ''}>${escapeHtml(filter.name)}</option>`).join('')}</select></label></div><div class="table-scroll"><table class="task-table"><thead><tr><th>Task name</th><th>Assigned to</th><th>Deadline</th><th>Status</th><th><span class="sr-only">Edit</span></th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="empty">No tasks here yet.</td></tr>'}</tbody></table></div></section><section class="section"><div class="section-heading"><h2>Project calendar</h2>${icon('calendar3')}</div><div class="calendar-events">${tasksFor(id).filter((task) => task.deadline && !isCompleted(task)).sort((first, second) => first.deadline.localeCompare(second.deadline)).map((task) => `<div><span class="project-dot ${project.color}"></span><time datetime="${task.deadline}">${dateLabel(task.deadline)}</time><span>${escapeHtml(task.name)}</span></div>`).join('') || '<p class="muted">No pending deadlines.</p>'}</div></section>`, 'projects');
 }
 
 function auditPage() {
@@ -161,13 +174,11 @@ function auditPage() {
 }
 
 function setupPage() {
-    const steps = ['Workspace', 'Superuser', 'Review'];
+    const steps = ['Superuser', 'Review'];
     const fields = setupStep === 1
-        ? `<label>Workspace name<input name="workspace" value="${escapeHtml(setupDraft.workspace)}" required maxlength="255" autocomplete="organization"></label>`
-        : setupStep === 2
-            ? `<label>Full name<input name="name" value="${escapeHtml(setupDraft.name)}" required maxlength="255" autocomplete="name"></label><label>Email address<input name="email" type="email" value="${escapeHtml(setupDraft.email)}" required maxlength="255" autocomplete="email"></label><div class="form-grid"><label>Password<input name="password" type="password" minlength="12" required autocomplete="new-password"></label><label>Confirm password<input name="password_confirmation" type="password" minlength="12" required autocomplete="new-password"></label></div>`
-            : `<dl class="review"><div><dt>Workspace</dt><dd>${escapeHtml(setupDraft.workspace)}</dd></div><div><dt>Superuser</dt><dd>${escapeHtml(setupDraft.name)}</dd></div><div><dt>Email</dt><dd>${escapeHtml(setupDraft.email)}</dd></div></dl>`;
-    return `<div class="setup-shell"><aside class="setup-aside"><a class="brand" href="#/setup"><span class="brand-mark">${icon('intersect')}</span><span>Multi Project<span class="brand-subtitle">MANAGER</span></span></a><div><div class="eyebrow">A PLACE FOR THE WHOLE PICTURE</div><h1>Good work starts<br>with a little order.</h1><p>Projects, people, and everything in between.</p><div class="setup-art" aria-hidden="true"><div class="art-top"><span></span><span></span><span></span></div><div class="art-content"><span class="art-line wide"></span><div class="art-stats"><span></span><span></span><span></span></div><div class="art-row">${icon('check2-circle')}<span></span><b></b></div><div class="art-row">${icon('circle')}<span></span><b></b></div></div></div></div><small>Multi Project Manager / Trine University</small></aside><main id="main" class="setup-main" tabindex="-1"><span class="preview-label">FIRST-TIME SETUP</span><ol class="steps">${steps.map((step, index) => `<li class="${index + 1 <= setupStep ? 'current' : ''}" ${index + 1 === setupStep ? 'aria-current="step"' : ''}><span>${index + 1 < setupStep ? icon('check-lg') : index + 1}</span>${step}</li>`).join('')}</ol><form id="setup-form"><div class="eyebrow">STEP ${setupStep} OF 3</div><h2>${['Make room for your projects.', 'Meet your superuser.', 'Everything in place.'][setupStep - 1]}</h2><p class="form-intro">${['Give your team workspace a name.', 'Set the details for the workspace administrator.', 'Review your workspace before creating your account.'][setupStep - 1]}</p>${fields}<div class="form-actions">${setupStep > 1 ? `<button type="button" class="button secondary" data-action="setup-back">${icon('arrow-left')}Back</button>` : ''}<button class="button primary" type="submit">${setupStep === 3 ? 'Create workspace' : 'Continue'}${icon('arrow-right')}</button></div></form></main></div>`;
+        ? `<label>Full name<input name="name" value="${escapeHtml(setupDraft.name)}" required maxlength="201" autocomplete="name"></label><label>Email address<input name="email" type="email" value="${escapeHtml(setupDraft.email)}" required maxlength="255" autocomplete="email"></label><div class="form-grid"><label>Password<input name="password" type="password" minlength="12" required autocomplete="new-password"></label><label>Confirm password<input name="password_confirmation" type="password" minlength="12" required autocomplete="new-password"></label></div>`
+        : `<dl class="review"><div><dt>Workspace</dt><dd>${escapeHtml(state.workspace)}</dd></div><div><dt>Superuser</dt><dd>${escapeHtml(setupDraft.name)}</dd></div><div><dt>Email</dt><dd>${escapeHtml(setupDraft.email)}</dd></div></dl>`;
+    return `<div class="setup-shell"><aside class="setup-aside"><a class="brand" href="#/setup"><span class="brand-mark">${icon('intersect')}</span><span>Multi Project<span class="brand-subtitle">MANAGER</span></span></a><div><div class="eyebrow">A PLACE FOR THE WHOLE PICTURE</div><h1>Good work starts<br>with a little order.</h1><p>Projects, people, and everything in between.</p><div class="setup-art" aria-hidden="true"><div class="art-top"><span></span><span></span><span></span></div><div class="art-content"><span class="art-line wide"></span><div class="art-stats"><span></span><span></span><span></span></div><div class="art-row">${icon('check2-circle')}<span></span><b></b></div><div class="art-row">${icon('circle')}<span></span><b></b></div></div></div></div><small>Multi Project Manager / Trine University</small></aside><main id="main" class="setup-main" tabindex="-1"><span class="preview-label">FIRST-TIME SETUP</span><ol class="steps">${steps.map((step, index) => `<li class="${index + 1 <= setupStep ? 'current' : ''}" ${index + 1 === setupStep ? 'aria-current="step"' : ''}><span>${index + 1 < setupStep ? icon('check-lg') : index + 1}</span>${step}</li>`).join('')}</ol><form id="setup-form"><div class="eyebrow">STEP ${setupStep} OF 2</div><h2>${['Meet your superuser.', 'Everything in place.'][setupStep - 1]}</h2><p class="form-intro">${escapeHtml(state.workspace)}</p>${fields}<div class="form-actions">${setupStep > 1 ? `<button type="button" class="button secondary" data-action="setup-back">${icon('arrow-left')}Back</button>` : ''}<button class="button primary" type="submit">${setupStep === 2 ? 'Create workspace' : 'Continue'}${icon('arrow-right')}</button></div></form></main></div>`;
 }
 
 function loginPage() {
@@ -197,7 +208,7 @@ function openEditor(type, projectId, taskId) {
     const task = state.tasks.find((item) => item.id === taskId);
     const isTask = type === 'task';
     const project = state.projects.find((item) => item.id === (task?.projectId || projectId));
-    editor.innerHTML = `<form id="editor-form" data-type="${type}" data-project="${project?.id || ''}" data-task="${task?.id || ''}"><div class="dialog-heading"><div><div class="eyebrow">${isTask ? escapeHtml(project.name) : 'WORKSPACE'}</div><h2 id="editor-title">${task ? 'Edit task' : isTask ? 'New task' : 'New project'}</h2></div><button type="button" class="icon-button" data-action="close-editor" title="Close" aria-label="Close">${icon('x-lg')}</button></div><label>${isTask ? 'Task' : 'Project'} name<input name="name" required maxlength="255" value="${escapeHtml(task?.name || '')}" autofocus></label><label>Description<textarea name="description" rows="3" maxlength="255">${escapeHtml(task?.description || '')}</textarea></label>${isTask ? `<div class="form-grid"><label>Assign to<select name="assigneeId"><option value="">Unassigned</option>${state.users.map((user) => `<option value="${escapeHtml(user.id)}" ${task?.assigneeId === user.id ? 'selected' : ''}>${escapeHtml(user.name)}</option>`).join('')}</select></label><label>Priority<select name="priority">${['Low', 'Medium', 'High'].map((priority) => `<option ${(task?.priority || 'Medium') === priority ? 'selected' : ''}>${priority}</option>`).join('')}</select></label></div>` : ''}<div class="form-grid"><label>Deadline<input name="deadline" type="date" required value="${escapeHtml(task?.deadline || '')}"></label>${isTask ? `<label>Status<select name="status">${['Not Started', 'In Progress', 'Completed'].map((status) => `<option ${task?.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></label>` : ''}</div><div class="form-actions"><button type="button" class="button secondary" data-action="close-editor">Cancel</button><button type="submit" class="button primary">${icon(task ? 'check2' : 'plus-lg')}${task ? 'Save changes' : isTask ? 'Create task' : 'Create project'}</button></div></form>`;
+    editor.innerHTML = `<form id="editor-form" data-type="${type}" data-project="${escapeHtml(project?.id || '')}" data-task="${escapeHtml(task?.id || '')}"><div class="dialog-heading"><div><div class="eyebrow">${isTask ? escapeHtml(project.name) : 'WORKSPACE'}</div><h2 id="editor-title">${task ? 'Edit task' : isTask ? 'New task' : 'New project'}</h2></div><button type="button" class="icon-button" data-action="close-editor" title="Close" aria-label="Close">${icon('x-lg')}</button></div><label>${isTask ? 'Task' : 'Project'} name<input name="name" required maxlength="255" value="${escapeHtml(task?.name || '')}" autofocus></label><label>Description<textarea name="description" rows="3" maxlength="255">${escapeHtml(task?.description || '')}</textarea></label>${isTask ? `<label>Assign to<select name="assigneeIds" multiple>${state.users.map((user) => `<option value="${escapeHtml(user.id)}" ${task?.assigneeIds.includes(user.id) ? 'selected' : ''}>${escapeHtml(user.name)}</option>`).join('')}</select></label>${linkedAssignments(task)}` : ''}<div class="form-grid"><label>Deadline<input name="deadline" type="date" required value="${escapeHtml(task?.deadline || '')}"></label>${isTask ? `<label>Status<select name="statusId" ${task?.statusAmbiguous ? 'disabled aria-describedby="editor-status-warning"' : ''}>${statusOptions(project.id, task?.statusId)}</select></label>${task ? ambiguityWarning(task, 'editor-status-warning') : ''}` : ''}</div><div class="form-actions"><button type="button" class="button secondary" data-action="close-editor">Cancel</button><button type="submit" class="button primary">${icon(task ? 'check2' : 'plus-lg')}${task ? 'Save changes' : isTask ? 'Create task' : 'Create project'}</button></div></form>`;
     editor.showModal();
     if (alertMessage) showError(alertMessage);
 }
@@ -222,9 +233,9 @@ document.addEventListener('click', async (event) => {
         try {
             await api('/api/logout', { method: 'POST' });
             state = null;
-            setupDraft = { workspace: 'Trine Workspace', name: '', email: '' };
+            setupDraft = { name: '', email: '' };
             search = '';
-            statusFilter = 'All statuses';
+            statusFilter = '';
             alertMessage = '';
             history.replaceState(null, '', '#/login');
             await load();
@@ -250,37 +261,45 @@ document.addEventListener('submit', async (event) => {
     if (needsRefresh) { showError('Reload the workspace before making more changes.'); return; }
     const form = event.target;
     if (!form.reportValidity()) return;
-    const values = Object.fromEntries(new FormData(form));
+    const formData = new FormData(form);
+    const values = Object.fromEntries(formData);
     for (const input of form.querySelectorAll('input[required]')) {
         if (!input.value.trim()) { showError('Please enter a value for every required field.'); return; }
     }
-    for (const key of ['workspace', 'name', 'email', 'description']) {
+    for (const key of ['name', 'email', 'description']) {
         if (typeof values[key] === 'string') {
             values[key] = values[key].trim();
-            if (values[key].length > 255) { showError('Names, email, and descriptions must not exceed 255 characters.'); return; }
+            if (!(form.id === 'setup-form' && key === 'name') && [...values[key]].length > 255) { showError('Names, email, and descriptions must not exceed 255 characters.'); return; }
         }
     }
     if (form.id === 'setup-form') {
-        if (setupStep === 1) setupDraft.workspace = values.workspace;
-        if (setupStep === 2) {
+        if (setupStep === 1) {
+            const nameParts = values.name.split(/\s(.*)/s);
+            if ([...values.name].length > 201) { showError('Full name must not exceed 201 characters.'); return; }
+            if ([...nameParts[0]].length > 100 || [...(nameParts[1] || '').trimStart()].length > 100) { showError('First and last names must each be at most 100 characters.'); return; }
             if (values.password.length < 12) { showError('Password must be at least 12 characters.'); return; }
             if (values.password !== values.password_confirmation) { showError('Passwords must match.'); return; }
-            Object.assign(setupDraft, values);
+            setupDraft = { name: values.name, email: values.email, password: values.password, password_confirmation: values.password_confirmation };
         }
-        if (setupStep < 3) { setupStep++; alertMessage = ''; render(); }
-        else if (!setupDraft.password) { setupStep = 2; render(); return; }
+        if (setupStep < 2) { setupStep++; alertMessage = ''; render(); }
+        else if (!setupDraft.password) { setupStep = 1; render(); return; }
         else {
             setBusy(true);
             try {
                 try { await api('/api/setup', { method: 'POST', body: { ...setupDraft } }); }
-                finally { delete setupDraft.password; delete setupDraft.password_confirmation; }
+                catch (error) {
+                    if (error.status !== 409) { delete setupDraft.password; delete setupDraft.password_confirmation; }
+                    throw error;
+                }
+                delete setupDraft.password;
+                delete setupDraft.password_confirmation;
                 needsRefresh = true;
                 await loadWorkspace();
-                setupDraft = { workspace: 'Trine Workspace', name: '', email: '' };
+                setupDraft = { name: '', email: '' };
                 alertMessage = '';
                 render();
             } catch (error) {
-                if (!needsRefresh) { setupStep = 2; render(); }
+                if (!needsRefresh && error.status !== 409) { setupStep = 1; render(); }
                 await handleFailure(error);
             } finally { setBusy(false); }
         }
@@ -299,7 +318,7 @@ document.addEventListener('submit', async (event) => {
             const existing = state.tasks.find((task) => task.id === form.dataset.task);
             await api(existing ? taskPath(existing) : `/api/projects/${encodeURIComponent(form.dataset.project)}/tasks`, {
                 method: existing ? 'PUT' : 'POST',
-                body: { ...values, assigneeId: values.assigneeId || null }
+                body: { name: values.name, description: values.description, deadline: values.deadline, statusId: existing?.statusAmbiguous ? null : values.statusId || null, assigneeIds: formData.getAll('assigneeIds') }
             });
         }
         needsRefresh = true;
@@ -336,12 +355,13 @@ document.addEventListener('change', async (event) => {
         const control = event.target;
         const task = state.tasks.find((item) => item.id === control.dataset.taskStatus);
         if (!task) return;
-        const status = control.value;
-        control.value = task.status;
+        const statusId = control.value || null;
+        control.value = task.statusId ?? '';
+        if (task.statusAmbiguous) return;
         if (needsRefresh) { showError('Reload the workspace before making more changes.'); return; }
         setBusy(true);
         try {
-            await api(`${taskPath(task)}/status`, { method: 'PATCH', body: { status } });
+            await api(`${taskPath(task)}/status`, { method: 'PATCH', body: { statusId } });
             needsRefresh = true;
             await loadWorkspace();
             alertMessage = '';
@@ -353,5 +373,5 @@ document.addEventListener('change', async (event) => {
 });
 
 editor.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
-window.addEventListener('hashchange', () => { if (busy) return; search = ''; statusFilter = 'All statuses'; render(); if (!alertMessage && !loadError) document.querySelector('#main')?.focus(); });
+window.addEventListener('hashchange', () => { if (busy) return; search = ''; statusFilter = ''; render(); if (!alertMessage && !loadError) document.querySelector('#main')?.focus(); });
 load();

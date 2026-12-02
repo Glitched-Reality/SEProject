@@ -14,7 +14,12 @@ function workspace(overrides = {}) {
         installed: true, csrfToken: 'csrf-initial', workspace: 'Test workspace',
         user: { id: '1', name: 'Test Admin', email: 'admin@example.test' },
         projects: [{ id: '7', name: 'Server project', description: 'From API', deadline: '2026-12-20', color: 'teal', members: ['Test Admin'] }],
-        tasks: [{ id: '7:12', projectId: '7', name: 'Server task', description: '', deadline: '2026-12-15', assigneeId: '2', assignee: 'Team Member', priority: 'High', status: 'Not Started' }],
+        tasks: [{ id: '7:12', projectId: '7', name: 'Server task', description: '', deadline: '2026-12-15', assigneeIds: ['2'], assignee: 'Team Member', linkedAssignments: [], status: 'Queued', statusId: 'queue-id', statusAmbiguous: false }],
+        statuses: [
+            { id: 'queue-id', name: 'Queued', projectId: null, scope: 0 },
+            { id: 'review-id', name: 'Editorial review', projectId: '7', scope: 1 },
+            { id: 'done-id', name: 'Completed', projectId: null, scope: 0 }
+        ],
         users: [{ id: '1', name: 'Test Admin' }, { id: '2', name: 'Team Member' }],
         activity: [], ...overrides
     };
@@ -68,7 +73,15 @@ function harness(initial = workspace(), hash = '#/dashboard') {
         document, location,
         history: { replaceState(state, unused, next) { location.hash = next; } },
         window: { addEventListener(name, callback) { events[name] = callback; } },
-        FormData: class { constructor(form) { return Object.entries(form.values); } },
+        FormData: class {
+            constructor(form) {
+                this.entries = Object.entries(form.values)
+                    .filter(([name]) => !form.elements[name].disabled)
+                    .flatMap(([name, value]) => (Array.isArray(value) ? value : [value]).map((entry) => [name, entry]));
+            }
+            [Symbol.iterator]() { return this.entries[Symbol.iterator](); }
+            getAll(name) { return this.entries.filter(([key]) => key === name).map(([, value]) => value); }
+        },
         fetch: async (url, options) => {
             requests.push({ url, ...options });
             const reply = replies.shift();
@@ -201,19 +214,19 @@ test('CLIENT ONLY (mocked API): project creation blocks double submits and reloa
 });
 
 test('CLIENT ONLY (mocked API): task create/update use real assignee IDs, full payload, and raw task URL ID', async () => {
-    for (const [taskId, assigneeId, method, url] of [
-        ['', '', 'POST', '/api/projects/7/tasks'],
-        ['7:12', '2', 'PUT', '/api/projects/7/tasks/12']
+    for (const [taskId, assigneeIds, statusId, method, url] of [
+        ['', [], '', 'POST', '/api/projects/7/tasks'],
+        ['7:12', ['1', '2'], 'review-id', 'PUT', '/api/projects/7/tasks/12']
     ]) {
         const client = harness();
         await client.flush();
-        const values = { name: 'Changed task', description: 'Changed', deadline: '2026-12-21', assigneeId, priority: 'Low', status: 'In Progress' };
+        const values = { name: 'Changed task', description: 'Changed', deadline: '2026-12-21', assigneeIds, statusId };
         const form = client.form('editor-form', values, { type: 'task', project: '7', task: taskId });
         client.replies.push(response({ id: '7:12' }), response(workspace()));
         await client.submit(form);
         assert.equal(client.requests[1].method, method);
         assert.equal(client.requests[1].url, url);
-        assert.deepEqual(JSON.parse(client.requests[1].body), { ...values, assigneeId: assigneeId || null });
+        assert.deepEqual(JSON.parse(client.requests[1].body), { ...values, statusId: statusId || null });
         assert.equal(client.requests[2].url, '/api/workspace');
     }
 });
@@ -222,7 +235,7 @@ test('CLIENT ONLY (mocked API): task editor exposes server user IDs and required
     const client = harness();
     await client.flush();
     client.evaluate("openEditor('task', '7', '7:12')");
-    assert.match(client.editor.innerHTML, /name="assigneeId"/);
+    assert.match(client.editor.innerHTML, /name="assigneeIds" multiple/);
     assert.match(client.editor.innerHTML, /value="2" selected>Team Member/);
     assert.match(client.editor.innerHTML, /name="deadline" type="date" required/);
     assert.equal((client.editor.innerHTML.match(/maxlength="255"/g) || []).length, 2);
@@ -232,24 +245,24 @@ test('CLIENT ONLY (mocked API): status waits for PATCH and refetch, blocks concu
     const client = harness();
     await client.flush();
     const pending = deferred();
-    const control = { dataset: { taskStatus: '7:12' }, value: 'Completed', disabled: false };
+    const control = { dataset: { taskStatus: '7:12' }, value: 'done-id', disabled: false };
     client.controls.push(control);
-    client.replies.push(pending.promise, response(workspace({ tasks: [{ ...workspace().tasks[0], status: 'Completed' }] })));
+    client.replies.push(pending.promise, response(workspace({ tasks: [{ ...workspace().tasks[0], status: 'Completed', statusId: 'done-id' }] })));
     const change = client.events.change({ target: control });
-    assert.equal(client.evaluate('state.tasks[0].status'), 'Not Started');
-    assert.equal(control.value, 'Not Started');
+    assert.equal(client.evaluate('state.tasks[0].status'), 'Queued');
+    assert.equal(control.value, 'queue-id');
     await client.events.change({ target: control });
     assert.equal(client.requests.length, 2);
     pending.resolve(response({ ok: true }));
     await change;
     assert.equal(client.requests[1].url, '/api/projects/7/tasks/12/status');
     assert.equal(client.requests[1].method, 'PATCH');
-    assert.deepEqual(JSON.parse(client.requests[1].body), { status: 'Completed' });
+    assert.deepEqual(JSON.parse(client.requests[1].body), { statusId: 'done-id' });
     assert.equal(client.evaluate('state.tasks[0].status'), 'Completed');
-    control.value = 'In Progress';
+    control.value = 'review-id';
     client.replies.push(response({ message: 'Status denied.' }, 403));
     await client.events.change({ target: control });
-    assert.equal(control.value, 'Completed');
+    assert.equal(control.value, 'done-id');
     assert.equal(client.evaluate('state.tasks[0].status'), 'Completed');
     assert.match(client.alert(), /Status denied/);
 });
@@ -258,10 +271,9 @@ test('CLIENT ONLY (mocked API): setup retains passwords only in draft, validates
     for (const success of [true, false]) {
         const client = harness(workspace({ installed: false, user: null }));
         await client.flush();
-        await client.submit(client.form('setup-form', { workspace: 'New workspace' }));
         const details = { name: 'Admin', email: 'admin@example.test', password: 'short', password_confirmation: 'short' };
         await client.submit(client.form('setup-form', details));
-        assert.equal(client.evaluate('setupStep'), 2);
+        assert.equal(client.evaluate('setupStep'), 1);
         assert.match(client.alert(), /at least 12/);
         details.password = 'a-test-password';
         details.password_confirmation = 'different-password';
@@ -269,18 +281,18 @@ test('CLIENT ONLY (mocked API): setup retains passwords only in draft, validates
         assert.match(client.alert(), /Passwords must match/);
         details.password_confirmation = details.password;
         await client.submit(client.form('setup-form', details));
-        assert.equal(client.evaluate('setupStep'), 3);
+        assert.equal(client.evaluate('setupStep'), 2);
         assert.equal(client.evaluate('setupDraft.password'), details.password);
         assert.doesNotMatch(client.app.innerHTML, /a-test-password|Starting projects|Preview password/);
         client.replies.push(success ? response({ ok: true, csrfToken: 'setup-token' }) : response({ errors: { email: ['Email rejected.'] } }, 422));
         if (success) client.replies.push(response(workspace()));
         await client.submit(client.form('setup-form', {}));
-        assert.deepEqual(JSON.parse(client.requests[1].body), { workspace: 'New workspace', ...details });
+        assert.deepEqual(JSON.parse(client.requests[1].body), details);
         assert.equal(client.evaluate('setupDraft.password'), undefined);
         assert.equal(client.evaluate('setupDraft.password_confirmation'), undefined);
         if (success) assert.equal(client.requests[2].headers['X-CSRF-TOKEN'], 'setup-token');
         else {
-            assert.equal(client.evaluate('setupStep'), 2);
+            assert.equal(client.evaluate('setupStep'), 1);
             assert.match(client.alert(), /Email rejected/);
             assert.match(client.app.innerHTML, /admin@example.test/);
         }
@@ -361,4 +373,197 @@ test('CLIENT ONLY (mocked API): native required/minlength errors use a persisten
     assert.equal(client.focused(), 'workspace-alert');
     client.evaluate('render()');
     assert.match(client.alert(), /Please fill out this field/);
+});
+
+test('CLIENT ONLY (mocked API): status options use scoped string IDs and default to no status', async () => {
+    const client = harness(workspace({ statuses: [
+        { id: 'global-id', name: 'Awaiting <review>', projectId: null, scope: 0 },
+        { id: 'local-id', name: 'Published', projectId: '7', scope: 1 },
+        { id: 'other-id', name: 'Other project', projectId: '8', scope: 1 }
+    ] }));
+    await client.flush();
+    const options = client.evaluate("statusOptions('7')");
+    assert.match(options, /value="" selected>No status/);
+    assert.match(options, /value="global-id" >Awaiting &lt;review&gt;/);
+    assert.match(options, /value="local-id" >Published/);
+    assert.doesNotMatch(options, /other-id|Not Started|In Progress|Completed/);
+    assert.equal(client.evaluate("isCompleted({ status: 'cOmPlEtEd' })"), true);
+    assert.equal(client.evaluate("isCompleted({ status: 'Completed review' })"), false);
+});
+
+test('CLIENT ONLY (mocked API): arbitrary status names filter tasks and exclude other project statuses', async () => {
+    const data = workspace();
+    data.statuses.push({ id: 'foreign-id', name: 'Foreign status', projectId: '8', scope: 1 });
+    data.tasks.push(
+        { ...data.tasks[0], id: '7:13', name: 'No status task', statusId: null, status: '' },
+        { ...data.tasks[0], id: '7:14', name: 'Review task', statusId: 'review-id', status: 'Editorial review' }
+    );
+    const client = harness(data, '#/projects/7');
+    await client.flush();
+    const filter = client.app.innerHTML.match(/<select id="status-filter">(.*?)<\/select>/s)[1];
+    assert.match(filter, /Queued|Editorial review/);
+    assert.match(filter, /No status/);
+    assert.doesNotMatch(filter, /Foreign status|Not Started|In Progress/);
+    assert.match(client.app.innerHTML, /value="queue-id" selected>Queued/);
+    assert.doesNotMatch(client.app.innerHTML, /Priority|priority/);
+    await client.events.change({ target: { id: 'status-filter', value: 'status:Editorial review', dataset: {} } });
+    let table = client.app.innerHTML.match(/<table class="task-table">(.*?)<\/table>/s)[1];
+    assert.match(table, /Review task/);
+    assert.doesNotMatch(table, /Server task|No status task/);
+    await client.events.change({ target: { id: 'status-filter', value: 'none', dataset: {} } });
+    table = client.app.innerHTML.match(/<table class="task-table">(.*?)<\/table>/s)[1];
+    assert.match(table, /No status task/);
+    assert.doesNotMatch(table, /Server task|Review task/);
+    client.evaluate("openEditor('task', '7')");
+    assert.match(client.editor.innerHTML, /name="statusId"[^>]*><option value="" selected>No status/);
+    assert.doesNotMatch(client.editor.innerHTML, /foreign-id|priority|assigneeId"/);
+});
+
+test('CLIENT ONLY (mocked API): multiple standalone assignees and read-only linked roles survive full task editing', async () => {
+    const data = workspace();
+    data.tasks[0] = { ...data.tasks[0], assigneeIds: ['1', '2'], assignee: 'Test Admin, Team Member, Role User', linkedAssignments: ['Role: Reviewer', 'Team: Design', 'Mixed: User & Role'] };
+    const client = harness(data, '#/projects/7');
+    await client.flush();
+    assert.match(client.app.innerHTML, /Test Admin, Team Member, Role User/);
+    client.evaluate("openEditor('task', '7', '7:12')");
+    assert.match(client.editor.innerHTML, /name="assigneeIds" multiple/);
+    assert.match(client.editor.innerHTML, /value="1" selected>Test Admin/);
+    assert.match(client.editor.innerHTML, /value="2" selected>Team Member/);
+    assert.match(client.editor.innerHTML, /Linked assignments \(read-only\)/);
+    assert.match(client.editor.innerHTML, /Role: Reviewer|Team: Design|Mixed: User &amp; Role/);
+    assert.doesNotMatch(client.editor.innerHTML, /name="linkedAssignments"|<option[^>]*>Role User/);
+    const values = { name: 'Edited', description: 'Preserve links', deadline: '2026-12-20', statusId: 'queue-id', assigneeIds: ['1', '2'] };
+    client.replies.push(response({ ok: true }), response(data));
+    await client.submit(client.form('editor-form', values, { type: 'task', project: '7', task: '7:12' }));
+    assert.deepEqual(JSON.parse(client.requests[1].body), values);
+    assert.deepEqual(JSON.parse(client.evaluate('JSON.stringify(state.tasks[0].linkedAssignments)')), data.tasks[0].linkedAssignments);
+    assert.match(client.app.innerHTML, /Team: Design/);
+});
+
+test('CLIENT ONLY (mocked API): ambiguous tasks disable both status selectors and PUT null to preserve native links', async () => {
+    for (const status of ['Queued, Editorial review', 'Queued']) {
+        const data = workspace();
+        data.tasks[0] = { ...data.tasks[0], status, statusId: null, statusAmbiguous: true };
+        const client = harness(data, '#/projects/7');
+        await client.flush();
+        assert.match(client.app.innerHTML, /data-task-status="7:12" disabled aria-describedby="task-status-warning-0"/);
+        assert.match(client.app.innerHTML, /id="task-status-warning-0"[^>]*role="note"/);
+        assert.match(client.app.innerHTML, /duplicate IDs or multiple status links/);
+        client.evaluate("openEditor('task', '7', '7:12')");
+        assert.match(client.editor.innerHTML, /name="statusId" disabled aria-describedby="editor-status-warning"/);
+        assert.match(client.editor.innerHTML, /id="editor-status-warning"[^>]*role="note"/);
+        const disabled = { dataset: { taskStatus: '7:12' }, value: 'done-id' };
+        await client.events.change({ target: disabled });
+        assert.equal(client.requests.length, 1);
+        const values = { name: 'Safe edit', description: '', deadline: '2026-12-20', statusId: 'done-id', assigneeIds: ['2'] };
+        const form = client.form('editor-form', values, { type: 'task', project: '7', task: '7:12' });
+        form.elements.statusId.disabled = true;
+        client.replies.push(response({ ok: true }), response(data));
+        await client.submit(form);
+        assert.deepEqual(JSON.parse(client.requests[1].body), { ...values, statusId: null });
+        assert.equal(form.elements.statusId.disabled, true);
+        assert.equal(client.evaluate('state.tasks[0].status'), status);
+    }
+});
+
+test('CLIENT ONLY (mocked API): status clearing PATCH sends null without guessing a status name', async () => {
+    const data = workspace();
+    data.tasks[0] = { ...data.tasks[0], status: '', statusId: null };
+    const client = harness();
+    await client.flush();
+    client.replies.push(response({ ok: true }), response(data));
+    await client.events.change({ target: { dataset: { taskStatus: '7:12' }, value: '' } });
+    assert.deepEqual(JSON.parse(client.requests[1].body), { statusId: null });
+    assert.equal(client.evaluate('state.tasks[0].statusId'), null);
+    assert.match(client.app.innerHTML, /class="muted">No status<\/span>/);
+});
+
+test('CLIENT ONLY (mocked API): completion progress uses only the exact case-insensitive Completed name', async () => {
+    const data = workspace();
+    data.tasks = ['COMPLETED', 'completed', 'Completed review', 'Done', ''].map((status, index) => ({
+        ...data.tasks[0], id: `7:${index}`, name: `Task ${index}`, status, statusId: status ? `status-${index}` : null
+    }));
+    const client = harness(data);
+    await client.flush();
+    assert.equal(client.evaluate("progress('7')"), 40);
+    assert.match(client.app.innerHTML, /Completed tasks[\s\S]*?<strong>2<\/strong>/);
+    const deadlines = client.app.innerHTML.match(/<div class="deadline-list">(.*?)<\/section>/s)[1];
+    assert.doesNotMatch(deadlines, /Task 0|Task 1|priority|badge/);
+    assert.match(deadlines, /Completed review/);
+    assert.match(deadlines, /No status/);
+    assert.match(source, /native schema has no completion flag/);
+});
+
+test('CLIENT ONLY (mocked API): setup uses APP_NAME with two steps and native full-name limits', async () => {
+    const client = harness(workspace({ installed: false, user: null, workspace: 'Configured APP_NAME' }));
+    await client.flush();
+    assert.match(client.app.innerHTML, /Configured APP_NAME/);
+    assert.match(client.app.innerHTML, /STEP 1 OF 2/);
+    assert.match(client.app.innerHTML, /name="name"[^>]*maxlength="201"/);
+    assert.doesNotMatch(client.app.innerHTML, /name="workspace"|Trine Workspace/);
+    assert.doesNotMatch(source, /Trine Workspace|name="workspace"|priority|assigneeId[^s]/);
+    for (const [name, error] of [
+        ['a'.repeat(202), /201 characters/],
+        ['a'.repeat(101), /each be at most 100/],
+        [`First ${'b'.repeat(101)}`, /each be at most 100/]
+    ]) {
+        await client.submit(client.form('setup-form', { name, email: 'admin@example.test', password: 'a-test-password', password_confirmation: 'a-test-password' }));
+        assert.match(client.alert(), error);
+        assert.equal(client.evaluate('setupStep'), 1);
+        assert.equal(client.requests.length, 1);
+    }
+    const name = `${'a'.repeat(100)} ${'b'.repeat(100)}`;
+    await client.submit(client.form('setup-form', { name, email: 'admin@example.test', password: 'a-test-password', password_confirmation: 'a-test-password' }));
+    assert.equal(client.evaluate('setupStep'), 2);
+    assert.match(client.app.innerHTML, /STEP 2 OF 2/);
+    assert.match(client.app.innerHTML, /Configured APP_NAME/);
+    assert.equal(client.evaluate('setupDraft.name'), name);
+});
+
+test('CLIENT ONLY (mocked API): write conflicts display errors and retain task, project, and login entries without retries', async () => {
+    for (const [id, values, dataset] of [
+        ['editor-form', { name: 'Unsaved', description: 'Keep me', deadline: '2026-12-20' }, { type: 'project' }],
+        ['editor-form', { name: 'Unsaved', description: '', deadline: '2026-12-20', assigneeIds: ['1', '2'], statusId: 'queue-id' }, { type: 'task', project: '7', task: '7:12' }],
+        ['login-form', { email: 'admin@example.test', password: 'a-test-password' }, {}]
+    ]) {
+        const client = harness();
+        await client.flush();
+        const form = client.form(id, values, dataset);
+        client.replies.push(response({ message: 'Native audit collision. Please submit again later.' }, 409));
+        await client.submit(form);
+        assert.equal(client.requests.length, 2);
+        assert.match(client.alert(), /Native audit collision/);
+        assert.deepEqual(form.values, values);
+        assert.equal(form.elements.password?.value, values.password);
+        assert.equal(client.evaluate('needsRefresh'), false);
+        assert.equal(client.evaluate('busy'), false);
+        if (id === 'editor-form') assert.equal(client.editor.open, true);
+    }
+});
+
+test('CLIENT ONLY (mocked API): setup, status, and logout conflicts are visible without automatic retry or state loss', async () => {
+    const client = harness(workspace({ installed: false, user: null }));
+    await client.flush();
+    const details = { name: 'Admin', email: 'admin@example.test', password: 'a-test-password', password_confirmation: 'a-test-password' };
+    await client.submit(client.form('setup-form', details));
+    client.replies.push(response({ message: 'Audit collision' }, 409));
+    await client.submit(client.form('setup-form', {}));
+    assert.equal(client.requests.length, 2);
+    assert.equal(client.evaluate('setupStep'), 2);
+    assert.deepEqual(JSON.parse(client.evaluate('JSON.stringify(setupDraft)')), details);
+    assert.doesNotMatch(client.app.innerHTML, /a-test-password/);
+    assert.match(client.alert(), /Audit collision/);
+    const authenticated = harness();
+    await authenticated.flush();
+    const control = { dataset: { taskStatus: '7:12' }, value: 'review-id' };
+    authenticated.replies.push(response({ message: 'Status audit collision' }, 409));
+    await authenticated.events.change({ target: control });
+    assert.equal(authenticated.requests.length, 2);
+    assert.equal(control.value, 'queue-id');
+    assert.match(authenticated.alert(), /Status audit collision/);
+    authenticated.replies.push(response({ message: 'Logout audit collision' }, 409));
+    await authenticated.click('logout');
+    assert.equal(authenticated.requests.length, 3);
+    assert.equal(authenticated.evaluate('state.user.id'), '1');
+    assert.match(authenticated.alert(), /Logout audit collision/);
 });
