@@ -27,7 +27,7 @@ create view team_members_list_v as
     from users_everything_v as m
     right outer join teams as t
     on m.user_id = t.manager_id
-    full outer join link_teams_users as l
+    left outer join link_teams_users as l
     on t.team_id = l.team_id
     left outer join users_everything_v as u
     on u.user_id = l.user_id
