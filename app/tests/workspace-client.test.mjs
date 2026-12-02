@@ -5,6 +5,11 @@ import vm from 'node:vm';
 
 const source = await readFile(new URL('../public/workspace.js', import.meta.url), 'utf8');
 
+const restricted = (system = {}, projects = {}) => ({
+    user: { id: '2', name: 'Team Member', email: 'member@example.test', isSuperuser: false },
+    capabilities: { system, projects }
+});
+
 function response(data, status = 200) {
     return { ok: status >= 200 && status < 300, status, json: async () => structuredClone(data) };
 }
@@ -12,7 +17,8 @@ function response(data, status = 200) {
 function workspace(overrides = {}) {
     return {
         installed: true, csrfToken: 'csrf-initial', workspace: 'Test workspace',
-        user: { id: '1', name: 'Test Admin', email: 'admin@example.test' },
+        user: { id: '1', name: 'Test Admin', email: 'admin@example.test', isSuperuser: true },
+        capabilities: { system: {}, projects: {} }, roles: [], teams: [],
         projects: [{ id: '7', name: 'Server project', description: 'From API', deadline: '2026-12-20', color: 'teal', members: ['Test Admin'] }],
         tasks: [{ id: '7:12', projectId: '7', name: 'Server task', description: '', deadline: '2026-12-15', assigneeIds: ['2'], assignee: 'Team Member', linkedAssignments: [], status: 'Queued', statusId: 'queue-id', statusAmbiguous: false }],
         statuses: [
@@ -102,7 +108,7 @@ function harness(initial = workspace(), hash = '#/dashboard') {
                 .map(([, field]) => field)
         });
         controls.push(...Object.values(fields));
-        if (id === 'editor-form') { editor.form = node; editor.open = true; }
+        if (id === 'editor-form' || id === 'management-form') { editor.form = node; editor.open = true; }
         return node;
     }
     const submit = (target) => events.submit({ target, preventDefault() {} });
@@ -566,4 +572,148 @@ test('CLIENT ONLY (mocked API): setup, status, and logout conflicts are visible 
     assert.equal(authenticated.requests.length, 3);
     assert.equal(authenticated.evaluate('state.user.id'), '1');
     assert.match(authenticated.alert(), /Logout audit collision/);
+});
+
+test('CLIENT ONLY: capability-aware navigation and audit routes never expose filtered data', async () => {
+    const data = workspace({ ...restricted(), activity: [{ action: 'SECRET AUDIT', details: '', user: 'Admin', at: '2026-12-01' }] });
+    for (const route of ['dashboard', 'audit', 'users', 'roles', 'teams']) {
+        const client = harness(data, `#/${route}`);
+        await client.flush();
+        assert.doesNotMatch(client.app.innerHTML, /SECRET AUDIT|Recent activity|#\/audit|#\/users|#\/roles|#\/teams|data-action="new-project"/);
+        assert.match(client.app.innerHTML, /<small>User<\/small>/);
+        if (route !== 'dashboard') assert.equal(client.location.hash, '#/dashboard');
+    }
+    const allowed = harness(workspace({ ...restricted({ 'system.users': 'read', 'system.roles': 'read', 'system.teams': 'read', 'system.audit': 'read' }) }));
+    await allowed.flush();
+    for (const page of ['users', 'roles', 'teams', 'audit']) assert.match(allowed.app.innerHTML, new RegExp(`#/${page}`));
+});
+
+test('CLIENT ONLY: project task access is scoped and read-only views have no write controls', async () => {
+    for (const level of ['none', 'read']) {
+        const client = harness(workspace({ ...restricted({}, { '7': { 'project.projects': 'read', 'project.tasks': level } }) }), '#/projects/7');
+        await client.flush();
+        assert.doesNotMatch(client.app.innerHTML, /data-action="(?:new-task|edit-task)"|data-task-status=/);
+        if (level === 'none') assert.doesNotMatch(client.app.innerHTML, /Server task/);
+        else assert.match(client.app.innerHTML, /Server task/);
+    }
+});
+
+test('CLIENT ONLY: user creation works without role visibility and retains values on validation failure', async () => {
+    const client = harness(workspace({ ...restricted({ 'system.users': 'write' }) }), '#/users');
+    await client.flush();
+    client.evaluate("openManagement('user')");
+    assert.match(client.editor.innerHTML, /name="firstName"/);
+    assert.match(client.editor.innerHTML, /Role assignments are unavailable/);
+    assert.doesNotMatch(client.editor.innerHTML, /name="roleIds"/);
+    const values = { firstName: 'New', lastName: 'Person', email: 'new@example.test', password: 'a-secure-password' };
+    const form = client.form('management-form', values, { type: 'user', id: '' });
+    client.replies.push(response({ errors: { email: ['Email is already taken.'] } }, 422));
+    await client.submit(form);
+    assert.equal(client.editor.open, true);
+    assert.deepEqual(form.values, values);
+    assert.match(client.alert(), /Email is already taken/);
+    assert.deepEqual(JSON.parse(client.requests[1].body), { ...values, roleIds: [] });
+    client.replies.push(response({ id: '3' }, 201), response(workspace({ ...restricted({ 'system.users': 'write' }) })));
+    await client.submit(form);
+    assert.equal(client.requests[2].url, '/api/users');
+    assert.equal(client.requests[3].url, '/api/workspace');
+});
+
+test('CLIENT ONLY: role scopes use native global and project contracts with bounded permission options', async () => {
+    const client = harness(workspace({ ...restricted({ 'system.roles': 'write', 'system.users': 'read' }, { '7': { 'project.projects': 'read', 'project.roles': 'write', 'project.tasks': 'read' } }) }), '#/roles');
+    await client.flush();
+    client.evaluate("openManagement('role')");
+    assert.match(client.editor.innerHTML, /value="global"/);
+    assert.match(client.editor.innerHTML, /value="system"/);
+    assert.match(client.editor.innerHTML, /value="all-projects"/);
+    assert.match(client.editor.innerHTML, /value="project"/);
+    const global = client.evaluate("permissionTable('global', null)");
+    assert.match(global, /Global project permissions cannot be delegated/);
+    assert.doesNotMatch(global.match(/name="permission:project.tasks"[\s\S]*?<\/select>/)[0], /value="read"|value="write"/);
+    const project = client.evaluate("permissionTable('project', '7')");
+    assert.doesNotMatch(project, /system\.users/);
+    assert.match(project.match(/name="permission:project.tasks"[\s\S]*?<\/select>/)[0], /value="read"/);
+    assert.doesNotMatch(project.match(/name="permission:project.tasks"[\s\S]*?<\/select>/)[0], /value="write"/);
+    const values = { name: 'Project reviewer', scope: 'project', projectId: '7', 'permission:project.tasks': 'read' };
+    const form = client.form('management-form', values, { type: 'role', id: '' });
+    client.replies.push(response({ id: '4' }, 201), response(workspace({ ...restricted({ 'system.roles': 'write', 'system.users': 'read' }, { '7': { 'project.projects': 'read', 'project.roles': 'write', 'project.tasks': 'read' } }) })));
+    await client.submit(form);
+    assert.deepEqual(JSON.parse(client.requests[1].body), { name: 'Project reviewer', scope: 'project', projectId: '7', permissions: { 'project.tasks': 'read' } });
+});
+
+test('CLIENT ONLY: superuser edits role, user roles and team using exact endpoints', async () => {
+    const data = workspace({ roles: [{ id: '4', name: 'Reviewer', scope: 'global', projectId: null, permissions: { 'system.users': 'read' } }], teams: [{ id: '6', name: 'Team', description: '', managerId: '1', memberIds: ['2'], roleIds: ['4'] }] });
+    for (const [type, id, values, url, expected] of [
+        ['role', '4', { name: 'Updated', 'permission:system.users': 'write' }, '/api/roles/4', { name: 'Updated', permissions: { 'system.users': 'write' } }],
+        ['user', '2', { roleIds: ['4'] }, '/api/users/2/roles', { roleIds: ['4'] }],
+        ['team', '6', { name: 'Updated', description: '', managerId: '1', memberIds: ['2'], roleIds: ['4'] }, '/api/teams/6', { name: 'Updated', description: null, managerId: '1', memberIds: ['2'], roleIds: ['4'] }]
+    ]) {
+        const client = harness(data);
+        await client.flush();
+        const form = client.form('management-form', values, { type, id });
+        client.replies.push(response({ ok: true }), response(data));
+        await client.submit(form);
+        assert.equal(client.requests[1].method, 'PUT');
+        assert.equal(client.requests[1].url, url);
+        assert.deepEqual(JSON.parse(client.requests[1].body), expected);
+        assert.equal(client.requests[2].url, '/api/workspace');
+    }
+});
+
+test('CLIENT ONLY: team creation requires all visibility and non-superusers cannot replace hidden roles', async () => {
+    const system = { 'system.users': 'read', 'system.roles': 'read', 'system.teams': 'write' };
+    const data = workspace({ ...restricted(system), teams: [{ id: '6', name: 'Existing', managerId: '1', memberIds: [], roleIds: [] }] });
+    const client = harness(data, '#/teams');
+    await client.flush();
+    assert.match(client.app.innerHTML, /only be edited by a superuser/);
+    assert.doesNotMatch(client.app.innerHTML, /data-action="edit-team"/);
+    client.evaluate("openManagement('team')");
+    assert.match(client.editor.innerHTML, /Only a superuser can assign roles/);
+    const values = { name: 'New team', description: '', managerId: '1', memberIds: ['2'] };
+    const form = client.form('management-form', values, { type: 'team', id: '' });
+    client.replies.push(response({ id: '8' }), response(data));
+    await client.submit(form);
+    assert.deepEqual(JSON.parse(client.requests[1].body), { ...values, description: null, roleIds: [] });
+});
+
+test('CLIENT ONLY: task updates preserve hidden team and user links and send team IDs only with full access', async () => {
+    for (const visible of [false, true]) {
+        const system = visible ? { 'system.users': 'read', 'system.roles': 'read', 'system.teams': 'read' } : {};
+        const data = workspace({ ...restricted(system, { '7': { 'project.projects': 'read', 'project.tasks': 'write', 'project.teams': 'write' } }), teams: [{ id: '6', name: 'Team' }] });
+        const client = harness(data);
+        await client.flush();
+        client.evaluate("openEditor('task', '7', '7:12')");
+        assert.equal(client.editor.innerHTML.includes('name="teamIds"'), visible);
+        const values = { name: 'Task', description: '', deadline: '2026-12-20', statusId: '', assigneeIds: ['2'], teamIds: ['6'] };
+        const form = client.form('editor-form', values, { type: 'task', project: '7', task: '7:12' });
+        client.replies.push(response({ ok: true }), response(data));
+        await client.submit(form);
+        const body = JSON.parse(client.requests[1].body);
+        assert.deepEqual(body.assigneeIds, visible ? ['2'] : []);
+        if (visible) assert.deepEqual(body.teamIds, ['6']);
+        else assert.equal('teamIds' in body, false);
+    }
+});
+
+test('CLIENT ONLY: project-role writers can create project roles without system role visibility', async () => {
+    const data = workspace({ ...restricted({}, { '7': { 'project.projects': 'read', 'project.roles': 'write', 'project.tasks': 'write' } }), roles: [] });
+    const client = harness(data, '#/roles');
+    await client.flush();
+    assert.match(client.app.innerHTML, /data-action="new-role"/);
+    client.evaluate("openManagement('role')");
+    assert.match(client.editor.innerHTML, /value="project"/);
+    assert.doesNotMatch(client.editor.innerHTML, /value="global"|permission:system\.users/);
+    assert.match(client.editor.innerHTML, /permission:project\.tasks/);
+});
+
+test('CLIENT ONLY: all-projects and system role creation send the selected native scope and null project', async () => {
+    for (const [scope, code] of [['system', 'system.users'], ['all-projects', 'project.tasks']]) {
+        const client = harness();
+        await client.flush();
+        const form = client.form('management-form', { name: 'Role', scope, projectId: '7', [`permission:${code}`]: 'write' }, { type: 'role', id: '' });
+        client.replies.push(response({ id: '4' }), response(workspace()));
+        await client.submit(form);
+        assert.deepEqual(JSON.parse(client.requests[1].body), { name: 'Role', scope, projectId: null, permissions: { [code]: 'write' } });
+        assert.equal(client.requests[1].headers['X-CSRF-TOKEN'], 'csrf-initial');
+    }
 });

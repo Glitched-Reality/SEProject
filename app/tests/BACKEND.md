@@ -27,10 +27,72 @@ This backend targets the pasted native schema, specifically:
 	(time_logged, user_id), reference_type (default 0), and nullable user_id,
 	project_id, task_id, comment_id, status_id, team_id, role_id, permission_num.
 
-The backend never changes enum_scopes or assumes its numeric IDs. Known seeds
-remain 0 undefined, 1 global, 2 project, 3 task, 4 team, 5 user, 6 comment.
+The backend does not change enum_scopes, but authorization requires the exact
+seeds 1 global and 2 project. Other known seeds are 0 undefined, 3 task, 4 team,
+5 user and 6 comment.
 No sample statuses or accounts are seeded. Plaintext placeholder passwords
 cannot authenticate; an administrator must repair them out of band.
+
+## Permission catalog
+
+The target database and its actual schema cannot be inferred from the checked-in
+SQL. The catalog SQL has not been applied to the target database. Have the
+database owner identify the target, verify the native tables and columns above
+and below against that database, and take and verify a restorable backup first.
+Do not delete tables or re-import schema to make this work.
+
+The application does not run [permission_catalog.sql](../database/permission_catalog.sql)
+automatically. It contains no DDL: it conditionally inserts missing names into
+`enum_list_permissions`, leaving existing entries alone. It is idempotent when
+its preconditions hold, but allocates IDs using `MAX(enum_id)` and MySQL user
+variables, not the application's advisory lock. Stop application and external
+writers and keep them stopped throughout preflight, execution and verification;
+do not run it concurrently with any catalog writes.
+
+From the repository root, connect using a local MySQL client. Substitute the
+actual host, port and user; `--password` prompts interactively. Do not put the
+password in the command line or an environment variable.
+
+```text
+mysql --host=127.0.0.1 --port=3306 --user=YOUR_USER --password
+```
+
+At the MySQL prompt select the verified database, replacing the placeholder with
+its actual name, then run these read-only checks:
+
+```sql
+USE `YOUR_DATABASE`;
+SELECT DATABASE() AS selected_database;
+SELECT enum_id, name FROM enum_scopes WHERE name IN ('global', 'project') ORDER BY enum_id;
+SELECT enum_id, name FROM enum_permission_flags WHERE name IN ('none', 'read', 'write') ORDER BY enum_id;
+SELECT enum_id, scope, name FROM enum_list_permissions
+WHERE name IN ('system.users', 'system.roles', 'system.teams', 'system.projects', 'system.audit',
+			   'project.projects', 'project.tasks', 'project.teams', 'project.roles')
+ORDER BY name, enum_id;
+SELECT COALESCE(MAX(enum_id), 0) AS max_permission_id FROM enum_list_permissions;
+```
+
+Confirm the selected database is the intended one; each of `global` and
+`project` must exist exactly once with IDs 1 and 2 respectively, and each flag
+named `none`, `read` and `write` must exist exactly once. Names must match
+exactly, including case. Existing permission names must occur at most once and
+have scope 1 for `system.*` or 2 for `project.*`. The maximum permission ID must
+be at most 2147483638. Resolve any discrepancy with the database owner before
+continuing; the script does not repair prerequisites or ambiguous entries.
+
+Still in that same client session, from the repository root, run:
+
+```text
+source app/database/permission_catalog.sql
+```
+
+Check that the script reports `catalog_preflight_passed = 1`; a result of 0
+means it skips the insert and the catalog is not ready. Check for SQL errors,
+then rerun the permission-name SELECT above and verify all nine names occur
+exactly once with their expected scopes before restarting writers. A successful
+catalog insert creates no roles or grants: a superuser must configure roles and
+assign them to users or teams. Validate behavior against a disposable MySQL
+database first, and do not assume SQLite results prove MySQL compatibility.
 
 ## Bootstrap
 
@@ -85,8 +147,9 @@ csrfToken in X-CSRF-TOKEN on writes. Use Accept: application/json and
 Content-Type: application/json. Setup, login, and logout return a fresh token;
 replace the client's previous token after each. APIs return JSON errors, not
 login redirects. A missing CSRF token returns 419 before authorization; an
-anonymous write with a valid token returns 401. A demoted/non-superuser session
-returns 403. Setup is limited to 3 attempts/minute/IP, login to 5.
+anonymous write with a valid token returns 401. Authenticated non-superusers
+are allowed only operations covered by their current permissions; denied actions
+return 403. Setup is limited to 3 attempts/minute/IP, login to 5.
 
 GET /api/workspace is the only public data endpoint. Anonymous responses include
 installation state, workspace name, CSRF token and empty private arrays. Setup
@@ -101,12 +164,71 @@ Unknown setup fields, including a legacy workspace field, are ignored and never
 persisted. The workspace display name always comes from APP_NAME, before and
 after setup. Passwords require 12+ characters and at most 72 bytes
 (bcrypt's limit); first and last names each fit the native 100-character fields.
-POST /api/login takes email and password. POST /api/logout requires a current
-superuser session. This release intentionally supports superusers only.
+POST /api/login takes email and password. POST /api/logout requires an
+authenticated session, not a superuser session.
+
+## Authorization and management
+
+The server checks current database permissions on protected requests; hiding a
+client control is not the security boundary. Superusers have write access to
+all recognized codes. For other users, direct roles and roles linked through
+team membership combine by highest level: `none` < `read` < `write`, and write
+also permits read. A seeded `enum_permission_flags.name` of `write` therefore
+grants both, not write-only. Other flag names, including `enabled` and
+`disabled`, grant nothing. Invalid or ambiguous required catalog entries fail
+closed for non-superusers.
+
+`enum_list_permissions.name` identifies these capabilities:
+
+| Scope | Codes |
+| --- | --- |
+| System | `system.users`, `system.roles`, `system.teams`, `system.projects`, `system.audit` |
+| Project | `project.projects`, `project.tasks`, `project.teams`, `project.roles` |
+
+Native global roles use scope 1 and null project_id; they can grant system
+capabilities and project capabilities across all projects. The creation API also
+accepts `system` and `all-projects` as restricted global role choices. A native
+project role uses scope 2 with one project_id and can grant only `project.*`
+capabilities for that project. A full non-superuser capability grant consists
+of a global role with all nine codes set to `write`, assigned directly or via
+team membership. It does not confer superuser-only privileges.
+
+- `POST /api/users` requires `system.users` write and creates a non-superuser
+	with a hashed password; requests cannot set superuser status. Role assignment
+	is separately subject to delegation checks. `PUT /api/users/{user}/roles`
+	requires `system.users` write, and only a superuser may edit a superuser's
+	roles. Existing and requested roles must both be delegable.
+- `GET /api/roles` requires `system.roles` read. Creating or editing a global
+	role requires `system.roles` write; a project role requires `project.projects`
+	read and `project.roles` write for that project. Role updates also check the
+	existing role's permissions. Non-superusers may create, edit or assign only
+	roles whose permissions do not exceed their own effective level in the same
+	scope; global delegation requires global grants, not just per-project grants.
+	Invalid, unknown or ambiguous role permissions cannot be delegated.
+- `POST /api/teams` and `PUT /api/teams/{team}` require `system.teams` write,
+	plus `system.users` and `system.roles` read. Creating a team with roles or
+	editing a team with existing or requested roles additionally requires a
+	superuser, even for an apparently unrelated edit: changing membership can
+	indirectly grant or revoke all team roles. Role-free teams can be managed by
+	suitably authorized non-superusers. Membership grants linked team roles and
+	changes take effect on subsequent requests.
+- Project creation requires `system.projects` write. A project is visible with
+	`project.projects` read; its tasks and applicable statuses additionally need
+	`project.tasks` read. Task writes require project visibility and
+	`project.tasks` write. User details and direct assignees require `system.users`
+	read. Project-scoped role details require `system.roles`, `project.projects`
+	and `project.roles` read. Team data requires `system.teams`, `system.users`
+	and `system.roles` read; task team details also require `project.teams` read.
+- Audit data requires `system.audit` read and `system.users` read. Superusers
+	can see historical events including those without links. For non-superusers,
+	only events with references entirely within task-visible projects and without
+	user, role, team, comment, status or permission references are returned;
+	events without references are excluded.
 
 POST /api/projects takes name, description, deadline and returns {id} with 201.
 POST /api/projects/{project}/tasks takes name, description, deadline,
-assigneeIds (an array of distinct existing numeric user IDs, [] for none) and
+assigneeIds (an array of distinct existing numeric user IDs, [] for none),
+optional teamIds (distinct existing numeric team IDs) and
 statusId (an existing applicable numeric status ID or null), returning
 {id: "projectId:taskId"} with 201. PUT /api/projects/{project}/tasks/{task} takes
 the same task fields, returning {ok:true}. Both assigneeIds and statusId must
@@ -120,7 +242,8 @@ serialized. A status is applicable when its project_id is null or matches the
 task project. Scope names are descriptive metadata, not an additional filter.
 
 GET /api/workspace returns installed, csrfToken, workspace, user, projects,
-tasks, users, activity and statuses. Anonymous responses have null user and
+tasks, users, roles, teams, activity, statuses and system/per-project
+capabilities. Anonymous responses have null user and
 empty arrays, including statuses. Authenticated status options have
 {id, name, projectId, scope}; projectId is null or a string and scope is the
 native enum name (null if unresolved). Clients filter options by projectId.
@@ -139,6 +262,7 @@ writes. Task fields are:
 	"statusAmbiguous": false,
 	"assigneeIds": ["20", "21"],
 	"assignee": "Existing Member, Test Admin",
+	"teamIds": [],
 	"linkedAssignments": []
 }
 ```
@@ -188,10 +312,16 @@ ambiguity out of band. Valid unique tasks may set/clear their single status.
 Unchanged status/assignment links keep their creation metadata.
 
 assigneeIds replaces only standalone user links (non-null user_id and null
-role_id/team_id) for the exact task/project pair. Role/team/mixed links and
-unrecognized empty links are never deleted or rewritten. Multiple direct users
-are supported. Project member labels include the creator and direct task users;
-colors alternate deterministically because the native schema has no color.
+role_id/team_id) for the exact task/project pair, when the actor can read users.
+Standalone teamIds replace only team-only links when the actor has user, role
+and team visibility and `project.teams` write. Nonempty assignments without
+their required visibility are rejected; empty hidden assignment arrays preserve
+existing links. Role/mixed links and unrecognized empty links are never deleted
+or rewritten. Multiple direct users are supported; team/role membership is not
+expanded into individual task assignees. Project member labels include the
+creator and visible direct task users, not a separately stored project
+membership; colors alternate deterministically because the native schema has
+no color.
 
 Activity reads native audit_log, including historical events with no links.
 One action writes one audit_log row plus a native link referencing its actual
@@ -237,7 +367,8 @@ It checks native persistence, ID allocation above imported values, setup
 lockout and hashing, malformed credentials, CSRF rotation, validation, task
 composite isolation, status applicability/ambiguity, multiple direct assignees,
 mixed-link preservation, enum-seed preservation, historical audit serialization,
-permission revocation, throttling, injected native audit-reference failure
+role and team grants, delegation limits, visibility, permission revocation,
+throttling, injected native audit-reference failure
 rollback, same-second conflict rollback, preserved routes and inert migration.
 It uses temporary session files, bypasses cached config/routes, does not load
 the deployment environment file, and never opens a deployment database.
@@ -250,11 +381,13 @@ under authenticated sessions and confirm distinct native IDs and matching audit
 rows. Different actors can write in the same second; the same actor may receive
 409 by design and should retry without losing form values. Include preexisting
 duplicate task IDs in different projects, multiple status links, mixed role/team
-assignments and historical audit rows with several/no references. Confirm
+assignments and historical audit rows with several/no references. Verify the
+catalog preflight and repeat the script on a disposable database, confirm the
+nine names and scopes are unchanged on the second run, and exercise direct and
+team grants, scoped visibility, delegation limits and revocation. Confirm
 GET_LOCK releases after success, validation failure and audit failure. Back up
 and compare existing supplemental tables before/after; none may change.
 
-PHP and Composer were unavailable on PATH and vendor dependencies were absent
-during implementation. PHP grammar checks with php-parser passed, but the
-integration script still requires runtime verification in a PHP-enabled
-environment. Grammar/static checks are not HTTP/database/concurrency tests.
+Run the integration script with the required PHP extensions and installed
+Composer dependencies. Grammar/static checks are not substitutes for
+HTTP, database or concurrency tests.

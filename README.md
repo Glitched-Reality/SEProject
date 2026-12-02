@@ -18,11 +18,10 @@ A database and web server is ready but needs content still. - Andy
 
 ## Database-Backed Workspace
 
-The interface follows the HTML mockups and uses the original blue stylesheet.
-Setup, login, projects, tasks, assignments, statuses, and activity use Laravel
-JSON endpoints and the configured MySQL database. Sample projects and browser
-storage have been removed. This first backend release allows superusers only;
-project roles and team permission enforcement are not implemented yet.
+The interface uses Laravel JSON endpoints and the configured MySQL database for
+setup, login, users, roles, teams, projects, tasks, assignments, statuses and
+activity. Authenticated non-superusers can use the capabilities granted to
+them; authorization is enforced on the server for each request.
 
 1. Install PHP 8.2+, Composer and PDO MySQL, then run `./app/install.ps1 install`
 	on Windows (or `./app/install.sh install` on Linux).
@@ -32,10 +31,14 @@ project roles and team permission enforcement are not implemented yet.
 	assignment links and native status links. Do not re-import into a populated
 	database. The legacy admin seed is not suitable for first-run setup because
 	it uses a plaintext password and omits required audit fields.
-4. Run `php artisan config:clear` from `app`. No workspace migration is required:
+4. Review and manually apply the permission catalog as described in
+	[backend setup and verification](app/tests/BACKEND.md#permission-catalog).
+	The target database schema cannot be inferred from this repository, and the
+	SQL has not been applied to the target database. Verify it and back it up first.
+5. Run `php artisan config:clear` from `app`. No workspace migration is required:
 	the historical migration now does nothing. No tables are created, dropped,
 	or altered by this update; any previous supplemental data is left untouched.
-5. Run `./app/install.ps1 start` (or `./app/install.sh start`) from the repository
+6. Run `./app/install.ps1 start` (or `./app/install.sh start`) from the repository
 	root and open http://127.0.0.1:8000. Complete the wizard to create the first
 	superuser. If a superuser already exists, sign in with that account instead.
 
@@ -44,12 +47,37 @@ is locked once a superuser exists. Use HTTPS with secure cookies in production.
 Legacy plaintext passwords cannot authenticate; an existing administrator must
 restore a valid password hash out of band. Do not delete accounts to bypass setup.
 
-Users, projects, and tasks are persisted directly. Statuses come from `statuses`
-and `link_tasks_statuses`; multiple direct users are assigned through
-`link_tasks_users_roles_teams`. Existing role/team/mixed links remain read-only
-and are preserved. Activity reads and writes `audit_log`, `link_audit_log_all`,
-and their enum tables, including existing history. New audit reason/reference
-labels are appended as needed without overwriting existing enum IDs.
+**Permissions.** Roles assigned directly or through team membership combine
+using the highest level: `none` < `read` < `write`; `write` includes read.
+The catalog codes are `system.users`, `system.roles`, `system.teams`,
+`system.projects`, `system.audit`, `project.projects`, `project.tasks`,
+`project.teams`, and `project.roles`. System and all-project roles use native
+global scope; a project role applies only to its single project. Superusers have
+full access. A non-superuser needs a global role with `write` for all nine codes
+to receive full capability grants across the system and all projects, but still
+cannot perform superuser-only actions. The seeded flag named `write` means both
+read and write; other flag names grant nothing. Missing or ambiguous catalog
+entries fail closed for non-superusers.
+
+Creating users requires `system.users` write and creates non-superusers only.
+Role creation, editing and assignment require authority for the role's scope;
+non-superusers cannot delegate permissions above their own effective level at
+that scope. Creating a team with roles, or editing a team that has or will have
+roles, is superuser-only: changing membership can indirectly grant those roles.
+Role-free team management requires `system.teams` write and `system.users` and
+`system.roles` read. Project visibility requires `project.projects` read, and
+task visibility additionally requires `project.tasks` read. Team and role
+details have additional visibility requirements. Audit access requires
+`system.audit` read and `system.users` read, with further filtering for
+non-superusers. See the backend guide for the full rules.
+
+Users, projects, teams, roles and tasks are persisted in native tables. Direct
+task users and standalone team assignments can be edited with the necessary
+permissions; existing role and mixed links are read-only and preserved. Team
+membership grants team roles, but assignments do not expand team members into
+individual task assignees. Project member labels derive from the creator and
+visible direct task assignees, not a separate project membership table. Activity
+uses the native audit tables and enum labels without overwriting existing IDs.
 
 No `workspace_*` table is queried or written. Set the display name using
 `APP_NAME`; the schema has no workspace-name field. Priority controls have been
